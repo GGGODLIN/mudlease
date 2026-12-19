@@ -51,10 +51,8 @@ export class SimulatedSqs implements WorkQueue {
       }
       message.receipt = String(++this.nextReceipt);
       message.visibleAt = now + visibilitySeconds * 1_000;
-      return {
-        ...message.body, messageId: message.id, receipt: message.receipt,
-        receivedAt: now, approximateReceiveCount: ++message.receiveCount,
-      };
+      message.receiveCount += 1;
+      return { ...message.body, messageId: message.id, receipt: message.receipt, receivedAt: now };
     }
     return null;
   }

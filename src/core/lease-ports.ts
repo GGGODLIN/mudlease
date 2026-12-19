@@ -28,7 +28,6 @@ export interface Delivery extends WorkMessage {
   messageId: string;
   receipt: string;
   receivedAt: number;
-  approximateReceiveCount: number;
 }
 
 export interface WorkQueue {
