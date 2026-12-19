@@ -6,9 +6,11 @@ import {
   clockText, handoffOutcome, leaseStillValid, nextStep, teamRoles,
   type BoardRow, type Contact, type Lease, type Role, type TeamPhase, type TeamRole,
 } from "@/client/drill-model";
+import type { ActingKey, BusyKey } from "@/client/i18n";
 import { panelToken, readLeases, readLeaseView, signInPanel, type PanelSession } from "@/client/panel-session";
 import { ErrorNotice } from "./error-notice";
 import { GuideBar } from "./guide-bar";
+import { useLanguage } from "./language";
 import { OfficerPanel } from "./officer-panel";
 import { TeamPanel } from "./team-panel";
 
@@ -17,12 +19,12 @@ const roles = ["officer", "team_a", "team_b"] as const satisfies readonly Role[]
 interface Drill { eventId: string; endsAt: number; sessions: Partial<Record<Role, PanelSession>> }
 export interface TeamState {
   phase: TeamPhase;
-  busy: string | null;
+  busy: BusyKey | null;
   failure: Failure | null;
   leased: string[];
   completed: string[];
 }
-export interface OfficerState { rows: BoardRow[] | null; loaded: boolean; refreshing: boolean; failure: Failure | null; acting: string | null }
+export interface OfficerState { rows: BoardRow[] | null; loaded: boolean; refreshing: boolean; failure: Failure | null; acting: ActingKey | null }
 
 type StartResponse = { eventId: string; endsAt: number; panels: Record<Role, { email: string; password: string }> };
 type ClaimResponse =
@@ -39,6 +41,7 @@ const pause = (ms: number) => new Promise((resume) => setTimeout(resume, ms));
 const serverClock = (offset: { current: number }) => Date.now() + offset.current;
 
 export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNode }) {
+  const { t } = useLanguage();
   const [view, setView] = useState<"intro" | "drill">("intro");
   const [drill, setDrill] = useState<Drill | null>(null);
   const [starting, setStarting] = useState(false);
@@ -136,7 +139,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     if (phase.kind !== "leased") return;
     const { lease } = phase;
     updateTeam(role, (team) => sameLease(team.phase, lease) && team.phase.kind === "leased"
-      ? { ...team, busy: "重新確認租約中…（地址電話先收起）", phase: { ...team.phase, contact: null } } : team);
+      ? { ...team, busy: "rechecking", phase: { ...team.phase, contact: null } } : team);
     const result = await readLeaseView(session, active.eventId, lease.taskId);
     if (!current(active.eventId)) return;
     updateTeam(role, (team) => {
@@ -163,7 +166,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     const active = drillRef.current;
     const session = active?.sessions[role];
     if (!active || !session) return;
-    updateTeam(role, (team) => ({ ...team, busy: "向 SQS 領取中…", failure: null }));
+    updateTeam(role, (team) => ({ ...team, busy: "claiming", failure: null }));
     const token = await panelToken(session);
     if (!token) {
       updateTeam(role, (team) => ({ ...team, busy: null, failure: failure("SESSION_ENDED", 0, null) }));
@@ -191,7 +194,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
       }
       if (claim.status === "empty") {
         if (!claim.deferred && attempt < 4 && expectsReturn()) {
-          updateTeam(role, (team) => ({ ...team, busy: "SQS 正在把到期的那一戶交回佇列…" }));
+          updateTeam(role, (team) => ({ ...team, busy: "waitingReturn" }));
           await pause(1_200);
           continue;
         }
@@ -211,7 +214,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     const phase = teamsRef.current[role].phase;
     if (!active || !session || phase.kind !== "leased") return;
     const { lease } = phase;
-    updateTeam(role, (team) => ({ ...team, busy: "回報完工中…", failure: null }));
+    updateTeam(role, (team) => ({ ...team, busy: "completing", failure: null }));
     const token = await panelToken(session);
     const result = token
       ? await callDrill<{ status: string }>("complete", { eventId: active.eventId, taskId: lease.taskId, leaseId: lease.leaseId, report }, token)
@@ -229,7 +232,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     void refreshBoard();
   }
 
-  async function officerAct(label: string, action: "return" | "adopt", body: Record<string, string>) {
+  async function officerAct(label: ActingKey, action: "return" | "adopt", body: Record<string, string>) {
     const active = drillRef.current;
     const session = active?.sessions.officer;
     if (!active || !session) return;
@@ -328,7 +331,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
   }, [officer.rows]);
 
   // Leaving the tab or losing the network hides addresses first; coming back re-asks the database before showing them.
-  const onLeave = useEffectEvent((busy: string) => {
+  const onLeave = useEffectEvent((busy: BusyKey) => {
     for (const role of teamRoles) {
       updateTeam(role, (team) => team.phase.kind === "leased" ? { ...team, busy, phase: { ...team.phase, contact: null } } : team);
     }
@@ -339,8 +342,8 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     void refreshBoard();
   });
   useEffect(() => {
-    const visibility = () => document.visibilityState === "hidden" ? onLeave("分頁在背景：地址電話先收起。") : onReturn();
-    const offline = () => onLeave("連線中斷：地址電話先收起，恢復連線後重新確認。");
+    const visibility = () => document.visibilityState === "hidden" ? onLeave("hiddenTab") : onReturn();
+    const offline = () => onLeave("offline");
     const online = () => onReturn();
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("offline", offline);
@@ -359,9 +362,9 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
         <div className="flex flex-col items-start gap-3">
           <button type="button" onClick={() => void start()} disabled={starting}
             className="min-h-12 rounded-full bg-stone-900 px-8 text-lg font-semibold text-white shadow-sm transition hover:bg-stone-700 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber-500 disabled:opacity-60">
-            開始演練
+            {t.intro.start}
           </button>
-          <p className="text-sm text-stone-600">不用登入。按下後才連線：伺服器建立 3 個臨時帳號（幹事、甲隊、乙隊），30 分鐘後連同資料一起刪除。</p>
+          <p className="text-sm text-stone-600">{t.intro.startHint}</p>
         </div>
         {details}
       </div>
@@ -383,19 +386,19 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 px-3 py-4 sm:px-6 sm:py-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-stone-900 sm:text-2xl">清淤派工演練</h1>
+          <h1 className="text-xl font-bold text-stone-900 sm:text-2xl">{t.drill.title}</h1>
           <p className="text-sm text-stone-600" data-testid="drill-remaining">
-            {drill ? (over ? "這場演練已結束（30 分鐘到期）" : `演練剩 ${clockText(drill.endsAt - serverNow)}，到期後整場資料與臨時帳號刪除`)
-              : starting ? "正在建立演練：建立 3 個臨時帳號、借用一組 SQS 佇列、載入虛構劇本…" : "尚未開始"}
+            {drill ? (over ? t.drill.ended : t.drill.remaining(clockText(drill.endsAt - serverNow)))
+              : starting ? t.drill.settingUp : t.drill.notStarted}
           </p>
         </div>
         <button type="button" onClick={() => void start()} disabled={starting}
           className="min-h-11 rounded-full border border-stone-300 bg-white px-5 text-sm font-semibold text-stone-800 transition hover:border-stone-500 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-amber-500 disabled:opacity-60">
-          {starting ? "建立中…" : "重新開始演練"}
+          {starting ? t.drill.starting : t.drill.restart}
         </button>
       </div>
-      {startFailure && <ErrorNotice failure={startFailure} title="演練沒有開成" />}
-      {over && <p role="status" className="rounded-xl border border-stone-300 bg-stone-100 p-4 text-stone-800">這場演練已滿 30 分鐘，所有地址電話已收起，伺服器會刪除臨時帳號與資料。按「重新開始演練」開新的一場。</p>}
+      {startFailure && <ErrorNotice failure={startFailure} title={t.drill.startFailed} />}
+      {over && <p role="status" className="rounded-xl border border-stone-300 bg-stone-100 p-4 text-stone-800">{t.drill.overNotice}</p>}
       {drill && !over && <GuideBar step={step} />}
       {(drill || starting) && <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1.35fr]">
         {teamRoles.map((role) => (
@@ -408,8 +411,8 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
           <OfficerPanel state={officer} ready={Boolean(drill?.sessions.officer) && officer.loaded && !starting}
             now={serverNow} over={over} teamOf={labels} completedBy={completedBy}
             onRefresh={() => void refreshBoard()}
-            onReturn={(taskId) => void locked("officer", () => officerAct("放回待派中…", "return", { taskId }))}
-            onAdopt={(householdId, sourceId) => void locked("officer", () => officerAct("採用中…", "adopt", { householdId, sourceId }))} />
+            onReturn={(taskId) => void locked("officer", () => officerAct("returning", "return", { taskId }))}
+            onAdopt={(householdId, sourceId) => void locked("officer", () => officerAct("adopting", "adopt", { householdId, sourceId }))} />
         </div>
       </div>}
     </div>

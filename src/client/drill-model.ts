@@ -2,8 +2,6 @@ export const teamRoles = ["team_a", "team_b"] as const;
 export type TeamRole = (typeof teamRoles)[number];
 export type Role = "officer" | TeamRole;
 
-export const roleNames: Record<Role, string> = { officer: "幹事", team_a: "甲隊", team_b: "乙隊" };
-
 export interface Contact { address: string; phone: string }
 export interface Lease { taskId: string; leaseId: number; expiresAt: number; receivedAt: number }
 export interface LeaseRow { lease_id: number; holder_account_id: string; expires_at: string; completion_report: string | null }
@@ -33,11 +31,8 @@ export type BoardRow = RowBase & (
   | { state: "pending"; needsReview: boolean }
 );
 
-const ordinals = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
-export function houseLabel(id: string): string {
-  const index = Number(/^house-(\d+)$/.exec(id)?.[1]);
-  return Number.isInteger(index) && index >= 1 && index <= ordinals.length ? `第${ordinals[index - 1]}戶` : id;
-}
+// The household_needs view returns this literal when sources disagree; it is data, not page copy.
+export const disputedNeed = "待確認";
 
 export function secondsLeft(expiresAt: number, now: number): number {
   return Math.max(0, Math.ceil((expiresAt - now) / 1_000));
@@ -73,22 +68,11 @@ export function handoffOutcome(rows: readonly LeaseRow[], lease: Lease, accountI
   return missed >= 3 ? "referred" : "returned";
 }
 
-export const outcomeText: Record<Outcome, string> = {
-  returned: "租約已到期：這戶已回到待派。",
-  taken: "租約已到期：這戶已由別隊接手。",
-  referred: "租約已到期：這戶連續 3 次未完工，已轉交公所接手。",
-  unknown: "租約已到期。",
-};
-
-export type BoardState = "待派" | "租約中" | "完工" | "待公所接手" | "待核對";
-export function boardState(row: BoardRow): BoardState {
-  if (row.state === "completed") return "完工";
-  if (row.state === "referred") return "待公所接手";
-  if (row.state === "leased") return "租約中";
-  return row.needsReview ? "待核對" : "待派";
+export type BoardKey = "pending" | "leased" | "completed" | "referred" | "review";
+export function boardKey(row: BoardRow): BoardKey {
+  if (row.state === "pending") return row.needsReview ? "review" : "pending";
+  return row.state;
 }
-
-export const referralReasons: Record<string, string> = { "lease-expired": "租約到期未完工" };
 
 export type TeamPhase =
   | { kind: "idle" }
@@ -98,35 +82,21 @@ export type TeamPhase =
   | { kind: "completed"; lease: Lease; report: string };
 
 export interface GuideTeam { phase: TeamPhase; leased: readonly string[]; completed: readonly string[] }
-export interface GuideStep { index: number; total: number; target: Role | null; title: string; detail: string }
+export type GuideKind = "claimFirst" | "finishedEarly" | "handedOver" | "completeOther" | "claimOther" | "waitExpiry" | "claimLost";
+export interface GuideStep { index: number; total: number; target: Role | null; kind: GuideKind; seconds: number }
 
 const total = 5;
 // The judges' path: team A loses its house to expiry, then team B picks up the very same house.
 export function nextStep(a: GuideTeam, b: GuideTeam, now: number): GuideStep {
+  const step = (index: number, target: Role | null, kind: GuideKind, seconds = 0): GuideStep => ({ index, total, target, kind, seconds });
   const first = a.leased[0];
-  if (!first) {
-    return { index: 1, total, target: "team_a", title: "甲隊按「領下一戶」", detail: "拿到一戶的地址電話和 30 秒租約；倒數由伺服器的到期時間決定。" };
-  }
-  if (a.completed.includes(first)) {
-    return { index: total, total, target: null, title: "甲隊在倒數內完工了，這戶就此結案",
-      detail: "想看租約到期交接，按「重新開始演練」再走一次，這次讓甲隊的倒數歸零。" };
-  }
+  if (!first) return step(1, "team_a", "claimFirst");
+  if (a.completed.includes(first)) return step(total, null, "finishedEarly");
   const bHoldsFirst = (b.phase.kind === "leased" || b.phase.kind === "completed") && b.phase.lease.taskId === first;
-  if (bHoldsFirst) {
-    return { index: total, total, target: null, title: "完成：甲隊失去地址，乙隊領到同一戶",
-      detail: "地址電話跟著有效租約走。乙隊可以按完工結案，幹事看板同步顯示每戶狀態。" };
-  }
+  if (bHoldsFirst) return step(total, null, "handedOver");
   const aHolding = a.phase.kind === "leased" && a.phase.lease.taskId === first && a.phase.lease.expiresAt > now;
-  if (b.phase.kind === "leased") {
-    return { index: 3, total, target: "team_b", title: "乙隊寫一句回報，按「完工」", detail: "另一戶結案後，佇列裡只剩甲隊那一戶。" };
-  }
-  if (aHolding && b.leased.length === 0) {
-    return { index: 2, total, target: "team_b", title: "乙隊按「領下一戶」", detail: "甲隊那戶在租約中，SQS 不會把它交給別隊，乙隊會拿到另一戶。" };
-  }
-  if (aHolding && a.phase.kind === "leased") {
-    const seconds = secondsLeft(a.phase.lease.expiresAt, now);
-    return { index: 4, total, target: "team_a", title: `等甲隊倒數歸零（剩 ${seconds} 秒）`,
-      detail: "不用按任何按鈕。到期那一刻，甲隊畫面的地址電話會自動收起，資料庫也不再讓甲隊讀到。" };
-  }
-  return { index: 5, total, target: "team_b", title: "乙隊按「領下一戶」", detail: "接手甲隊剛失去的那一戶：地址電話會出現在乙隊，而不是甲隊。" };
+  if (b.phase.kind === "leased") return step(3, "team_b", "completeOther");
+  if (aHolding && b.leased.length === 0) return step(2, "team_b", "claimOther");
+  if (aHolding && a.phase.kind === "leased") return step(4, "team_a", "waitExpiry", secondsLeft(a.phase.lease.expiresAt, now));
+  return step(5, "team_b", "claimLost");
 }

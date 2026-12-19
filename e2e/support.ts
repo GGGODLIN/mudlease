@@ -3,7 +3,21 @@ import { join } from "node:path";
 import { expect, type APIRequestContext, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 export type Role = "officer" | "team_a" | "team_b";
-export const badges = ["演練｜虛構資料", "LIVE：真實 SQS 與資料庫權限"] as const;
+export type Lang = "en" | "zh";
+export const badges = ["DRILL | Fictional data", "LIVE: real SQS and database permissions"] as const;
+export const badgesZh = ["演練｜虛構資料", "LIVE：真實 SQS 與資料庫權限"] as const;
+export const htmlLang: Record<Lang, string> = { en: "en", zh: "zh-Hant-TW" };
+export const toggleLabel: Record<Lang, string> = { en: "中文", zh: "English" };
+// The server writes the fictional script in Chinese (src/server/drill-backend.ts); the page translates it by fixed IDs.
+export const fixture = {
+  "house-1": { zh: "演練地址：虛構里第一戶", en: "Drill address: 1 Fictional Village Road", phone: "000-000-0001" },
+  "house-2": { zh: "演練地址：虛構里第二戶", en: "Drill address: 2 Fictional Village Road", phone: "000-000-0002" },
+} as const;
+export const statementsText = {
+  resident: { zh: { source: "住戶", text: "門口仍有積泥，需要清理。" }, en: { source: "Resident", text: "Mud is still piled at the door and needs clearing." } },
+  dispatcher: { zh: { source: "通報者", text: "上一班回報門口已清完。" }, en: { source: "Dispatcher", text: "The last shift reported the doorway already cleared." } },
+} as const;
+export const house2Need = { zh: "一樓有積泥。", en: "Mud on the ground floor." } as const;
 export const evidenceDir = process.env.MUDLEASE_EVIDENCE_DIR ?? ".scratch/mudlease/probe";
 
 export function saveEvidence(name: string, data: unknown): string {
@@ -101,8 +115,41 @@ export function panel(page: Page, role: Role): Locator {
 
 export async function startDrill(page: Page): Promise<void> {
   await page.goto("/");
-  await page.getByRole("button", { name: "開始演練", exact: true }).click();
+  await page.getByRole("button", { name: "Start drill", exact: true }).click();
   await expectDrillReady(page);
+}
+
+// Presses the header toggle and waits until the document reports the new language.
+export async function switchLanguage(page: Page, to: Lang): Promise<void> {
+  const toggle = page.getByTestId("language-toggle");
+  await expect(toggle).toHaveText(toggleLabel[to === "en" ? "zh" : "en"]);
+  await toggle.click();
+  await expect(page.locator("html")).toHaveAttribute("lang", htmlLang[to]);
+  await expect(toggle).toHaveText(toggleLabel[to]);
+}
+
+// Words that stay as-is in Chinese: product, AWS service and protocol names.
+const keptLatin = new Set(["MudLease", "LIVE", "SQS", "AWS", "Amazon", "Amplify", "Gen", "Postgres", "row", "level", "security",
+  "dead-letter", "queue", "HTTP", "ID"]);
+
+// Visible text, accessible names, placeholders and the title that are not in the expected language.
+// Codes and request IDs (failure-meta), the toggle's own label and typed reports are identifiers or input, not copy.
+export async function strayText(page: Page, lang: Lang, typed: readonly string[] = []): Promise<string[]> {
+  const texts = await page.evaluate(() => {
+    const skip = [...document.querySelectorAll('[data-testid="language-toggle"], [data-testid="failure-meta"]')]
+      .map((element) => (element as HTMLElement).innerText);
+    let body = document.body.innerText;
+    for (const part of skip) body = body.split(part).join(" ");
+    const attributes = [...document.querySelectorAll("[aria-label], [placeholder]")]
+      .filter((element) => !element.closest('[data-testid="language-toggle"]'))
+      .flatMap((element) => [element.getAttribute("aria-label"), element.getAttribute("placeholder")])
+      .filter((value): value is string => Boolean(value));
+    return [body, document.title, ...attributes];
+  });
+  let joined = texts.join("\n");
+  for (const value of typed) joined = joined.split(value).join(" ");
+  if (lang === "en") return joined.match(/[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]+/g) ?? [];
+  return (joined.match(/[A-Za-z][A-Za-z-]*/g) ?? []).filter((word) => !keptLatin.has(word));
 }
 
 export async function expectDrillReady(page: Page): Promise<void> {
@@ -115,7 +162,7 @@ export async function claim(page: Page, role: Exclude<Role, "officer">) {
   const team = panel(page, role);
   const [response] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith("/api/drills/claim") && r.request().method() === "POST"),
-    team.getByRole("button", { name: "領下一戶" }).click(),
+    team.getByTestId("claim-next").click(),
   ]);
   return response;
 }
@@ -130,7 +177,7 @@ export async function claimLease(page: Page, role: Exclude<Role, "officer">, att
       await expect(team.getByTestId("lease-address")).toBeVisible();
       return { ...result, request: response.request() } as Required<Omit<typeof result, "status">> & { status: string; request: Request };
     }
-    await team.getByRole("button", { name: "領下一戶" }).waitFor({ state: "visible" });
+    await team.getByTestId("claim-next").waitFor({ state: "visible" });
     await page.waitForTimeout(1_000);
   }
   throw new Error(`${role} could not obtain a lease`);
@@ -142,7 +189,7 @@ export async function pageNow(page: Page): Promise<number> {
 
 export async function countdownSeconds(team: Locator): Promise<number> {
   const text = (await team.getByTestId("lease-countdown").textContent()) ?? "";
-  const seconds = /(\d+)\s*秒/.exec(text)?.[1];
+  const seconds = /(\d+)\s*(?:秒|s\b)/.exec(text)?.[1];
   if (!seconds) throw new Error(`countdown text not understood: ${text}`);
   return Number(seconds);
 }
