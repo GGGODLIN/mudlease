@@ -1,0 +1,19 @@
+{
+  "initialState": {
+    "now": 0,
+    "teams": ["A", "B"],
+    "leaseMs": 30000,
+    "drillMs": 7200000,
+    "maxReceives": 3,
+    "initialStore": "empty",
+    "initialQueues": "empty",
+    "initialFaults": "off",
+    "drill": {
+      "eventId": "drill",
+      "queueGroupId": "group",
+      "tasks": [{ "id": "house-1", "address": "Example street 1", "phone": "000-001" }]
+    }
+  },
+  "shrunkActions": [{ "kind": "board" }],
+  "expectedViolations": ["P3(d)"]
+}
