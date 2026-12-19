@@ -10,6 +10,7 @@
       "appName": "MudLease",
       "emailAndPassword": {
         "enabled": true,
+        "disableSignUp": true,
         "requireEmailVerification": false
       }
     }

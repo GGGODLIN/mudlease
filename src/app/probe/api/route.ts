@@ -21,7 +21,7 @@ async function readProbeRows(request: Request) {
 
   const url = process.env.AMPLIFY_BACKEND_URL;
   const key = process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY;
-  if (!url || !key || !process.env.MUDLEASE_PROBE_QUEUE_URL) {
+  if (!url || !key) {
     return respond({ error: "ProbeUnavailable" }, 503);
   }
 
@@ -38,15 +38,16 @@ async function readProbeRows(request: Request) {
 }
 
 export async function GET(request: Request) {
+  if (process.env.MUDLEASE_PROBE_ENABLED !== "1") return respond({ error: "NotFound" }, 404);
   const result = await readProbeRows(request);
   return result instanceof Response ? result : respond(result);
 }
 
 export async function POST(request: Request) {
+  if (process.env.MUDLEASE_PROBE_ENABLED !== "1") return respond({ error: "NotFound" }, 404);
   const result = await readProbeRows(request);
   if (result instanceof Response) return result;
-  // Only the two provisioned fixtures have an RLS-visible row, not other signed-in users.
-  if (result.rows.length !== 1) return respond({ error: "Forbidden" }, 403);
+  if (result.rows.length !== 1) return respond({ error: "Forbidden", sqsCalled: false }, 403);
 
   const source = process.env.MUDLEASE_PROBE_QUEUE_URL;
   const dlq = process.env.MUDLEASE_PROBE_DLQ_URL;
