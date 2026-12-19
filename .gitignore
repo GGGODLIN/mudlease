@@ -6,3 +6,21 @@ dist/
 .env.*
 .amplify/
 amplify_outputs.json
+.secrets/
+
+# next.js
+/.next/
+/out/
+/build
+next-env.d.ts
+*.tsbuildinfo
+
+# testing
+/coverage
+/test-results/
+/playwright-report/
+
+# misc
+*.pem
+npm-debug.log*
+.vercel
