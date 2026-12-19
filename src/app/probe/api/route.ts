@@ -77,14 +77,6 @@ export async function POST(request: Request) {
         receiveCount: Number(message.Attributes?.ApproximateReceiveCount),
       })) });
     }
-    if (step === "forbidden") {
-      const outsideScope = new URL("mudlease-outside-probe", source);
-      await sqs.send(new GetQueueAttributesCommand({
-        QueueUrl: outsideScope.href,
-        AttributeNames: ["QueueArn"],
-      }));
-      return respond({ error: "UnexpectedQueueAccess" }, 500);
-    }
     return respond({ error: "UnknownProbeStep" }, 400);
   } catch (error) {
     if (error instanceof SQSServiceException) {

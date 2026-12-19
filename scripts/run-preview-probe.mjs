@@ -164,8 +164,8 @@ async function run() {
     }
     if (process.exitCode) return;
 
-    const denied = await request("outside-queue", a.token, "POST", "forbidden");
-    if (!ensure(denied.status === 403 && denied.error === "AccessDenied", "outside-queue")) return;
+    // Out-of-scope queue access is proven with IAM policy simulation instead: SQS answers
+    // QueueDoesNotExist for a missing queue before any permission check, so a live call cannot show a denial.
 
     const unseeded = await fixture("unseeded", false);
     if (!unseeded) return;
