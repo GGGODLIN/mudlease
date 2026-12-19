@@ -15,6 +15,12 @@ export function withOperationBudget<T>(run: () => T, maxMs = operationMs): T {
     maxMs - Math.max(performance.now() - started, Date.now() - wall)), run);
 }
 
+export function withCleanupBudget<T>(run: () => T, maxMs = externalRequestMs): T {
+  const started = performance.now();
+  const wall = Date.now();
+  return budget.run(() => maxMs - Math.max(performance.now() - started, Date.now() - wall), run);
+}
+
 const timeout = () => new DrillError(504, "DRILL_OPERATION_TIMEOUT");
 function remaining() {
   const ms = budget.getStore()?.() ?? Infinity;

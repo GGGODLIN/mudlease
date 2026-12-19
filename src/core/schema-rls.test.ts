@@ -64,6 +64,8 @@ beforeAll(async () => {
       ('alpha', 'house-1', 'resident', 'resident', 'Mud still blocks the door', '2026-01-01T01:00:00Z', true, false),
       ('alpha', 'house-1', 'dispatcher', 'dispatch', 'Already cleared', '2026-01-01T02:00:00Z', false, false),
       ('beta', 'house-1', 'resident', 'resident', 'Foreign drill note', '2026-01-01T03:00:00Z', true, false);
+    insert into public.mudlease_queue_cooldowns (queue_group_id, reusable_at)
+      values ('cooldown-a', '2030-01-01T00:00:00Z');
   `);
 }, 20_000);
 
@@ -266,17 +268,21 @@ test("幹事看板不加場次條件也只會列出並計入本場任務", async
 
 test("建表 migration 同時定義 grant、啟用 RLS、每操作一條具所有權的 policy", async () => {
   const files = await Promise.all(migrationFiles.map((file) => readFile(new URL(file, migrationDir), "utf8")));
-  const tables = ["drills", "drill_members", "households", "tasks", "task_contacts", "leases", "household_statements"];
+  const tables = ["drills", "drill_members", "households", "tasks", "task_contacts", "leases", "household_statements", "mudlease_queue_cooldowns"];
   for (const table of tables) {
     const sql = files.find((file) => new RegExp(`create table public\\.${table}\\s*\\(`, "i").test(file)) ?? "";
     expect.soft(sql.length > 0, `${table}: create table`).toBe(true);
-    expect.soft(new RegExp(`grant [^;]+ on public\\.${table}\\s+to authenticated`, "i").test(sql), `${table}: grant`).toBe(true);
+    const browserReadable = table !== "mudlease_queue_cooldowns";
+    expect.soft(new RegExp(`grant [^;]+ on public\\.${table}\\s+to authenticated`, "i").test(sql), `${table}: grant`)
+      .toBe(browserReadable);
     expect.soft(new RegExp(`alter table public\\.${table}\\s+enable row level security`, "i").test(sql), `${table}: RLS`).toBe(true);
     const { rows } = await db.query(
       `select cmd, roles::text, coalesce(qual, '') like '%auth.uid()%' as ownership
         from pg_policies where schemaname = 'public' and tablename = $1 order by cmd`, [table],
     );
-    expect.soft(rows, `${table}: policies`).toEqual([{ cmd: "SELECT", roles: "{authenticated}", ownership: true }]);
+    expect.soft(rows, `${table}: policies`).toEqual(browserReadable
+      ? [{ cmd: "SELECT", roles: "{authenticated}", ownership: true }]
+      : []);
   }
   for (const [index, sql] of files.entries()) {
     expect.soft(/using\s*\(\s*true\s*\)|security\s+definer|disable\s+row\s+level\s+security/i.test(sql), migrationFiles[index]).toBe(false);
@@ -413,6 +419,26 @@ const writes = [
     after: [{ adopted: true }],
     writer: "service_role",
   },
+  {
+    label: "新增冷卻記錄",
+    table: "mudlease_queue_cooldowns",
+    accountId: "officer-a",
+    sql: "insert into public.mudlease_queue_cooldowns (queue_group_id, reusable_at) values ('cooldown-b', '2030-01-02T00:00:00Z')",
+    state: "select queue_group_id from public.mudlease_queue_cooldowns where queue_group_id = 'cooldown-b'",
+    before: [],
+    after: [{ queue_group_id: "cooldown-b" }],
+    writer: "service_role",
+  },
+  {
+    label: "修改冷卻記錄",
+    table: "mudlease_queue_cooldowns",
+    accountId: "officer-a",
+    sql: "update public.mudlease_queue_cooldowns set reusable_at = '2027-01-01T00:00:00Z' where queue_group_id = 'cooldown-a'",
+    state: "select reusable_at::text from public.mudlease_queue_cooldowns where queue_group_id = 'cooldown-a'",
+    before: [{ reusable_at: "2030-01-01 00:00:00+00" }],
+    after: [{ reusable_at: "2027-01-01 00:00:00+00" }],
+    writer: "service_role",
+  },
 ];
 
 const browserRoles = ["anon", "authenticated"] as const;
@@ -444,6 +470,20 @@ test.each(writes)("瀏覽器寫入拒絕｜$label", async ({ table, accountId, s
       expect.soft((await db.query(state)).rows, `${role} state before rollback`).toEqual(before);
     });
   }
+});
+
+test.each(browserRoles)("瀏覽器不能刪除冷卻記錄｜%s", async (role) => {
+  await withRollback(async () => {
+    const state = "select queue_group_id from public.mudlease_queue_cooldowns where queue_group_id = 'cooldown-a'";
+    expect((await db.query(state)).rows).toEqual([{ queue_group_id: "cooldown-a" }]);
+    await setBrowserRole(role, role === "authenticated" ? "officer-a" : null);
+    await db.exec("savepoint cooldown_delete");
+    await expect(db.query("delete from public.mudlease_queue_cooldowns where queue_group_id = 'cooldown-a'")).rejects
+      .toMatchObject({ code: "42501" });
+    await db.exec("rollback to savepoint cooldown_delete");
+    await db.exec("reset role");
+    expect((await db.query(state)).rows).toEqual([{ queue_group_id: "cooldown-a" }]);
+  });
 });
 
 test.each(writes)("寫入正向對照｜$label（$writer）", async ({ sql, state, before, after, writer }) => {

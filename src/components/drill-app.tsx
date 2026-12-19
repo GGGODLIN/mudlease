@@ -156,10 +156,10 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
 
   // State updates land on the next render, so a synchronous lock stops a double click from sending twice.
   // Hold it only for the action itself; the follow-up board refresh must not swallow the panel's next click.
-  async function locked(role: Role, action: () => Promise<void>) {
-    if (locks.current.has(role)) return;
+  async function locked<T>(role: Role, action: () => Promise<T>): Promise<T | null> {
+    if (locks.current.has(role)) return null;
     locks.current.add(role);
-    try { await action(); } finally { locks.current.delete(role); }
+    try { return await action(); } finally { locks.current.delete(role); }
   }
 
   async function claimNext(role: TeamRole) {
@@ -208,11 +208,11 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     }
   }
 
-  async function complete(role: TeamRole, report: string) {
+  async function complete(role: TeamRole, report: string): Promise<boolean> {
     const active = drillRef.current;
     const session = active?.sessions[role];
     const phase = teamsRef.current[role].phase;
-    if (!active || !session || phase.kind !== "leased") return;
+    if (!active || !session || phase.kind !== "leased") return false;
     const { lease } = phase;
     updateTeam(role, (team) => ({ ...team, busy: "completing", failure: null }));
     const token = await panelToken(session);
@@ -220,7 +220,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
       ? await callDrill<{ status: string }>("complete", { eventId: active.eventId, taskId: lease.taskId, leaseId: lease.leaseId, report }, token)
       : { ok: false as const, failure: failure("SESSION_ENDED", 0, null), offset: null };
     absorb(result.offset);
-    if (!current(active.eventId)) return;
+    if (!current(active.eventId)) return false;
     if (result.ok) {
       settledRef.current.add(`${role}:${lease.taskId}:${lease.leaseId}`);
       setCompletedBy((map) => ({ ...map, [lease.taskId]: role }));
@@ -230,6 +230,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
       updateTeam(role, (team) => ({ ...team, busy: null, failure: result.failure }));
     }
     void refreshBoard();
+    return result.ok;
   }
 
   async function officerAct(label: ActingKey, action: "return" | "adopt", body: Record<string, string>) {
@@ -291,7 +292,18 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
         if (outcome.ok) sessions[roles[index]] = outcome.value;
       });
       const firstFailure = signedIn.find((outcome) => !outcome.ok);
-      if (firstFailure && !firstFailure.ok) setStartFailure(firstFailure.failure);
+      if (firstFailure && !firstFailure.ok) {
+        setStartFailure(firstFailure.failure);
+        const officer = signedIn[0];
+        if (officer.ok) {
+          const token = await panelToken(officer.value);
+          if (token) {
+            const ended = await callDrill("end", { eventId }, token);
+            absorb(ended.offset);
+          }
+        }
+        return;
+      }
       const next = { eventId, endsAt, sessions };
       drillRef.current = next;
       setNow(Date.now());
@@ -402,10 +414,12 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
       {drill && !over && <GuideBar step={step} />}
       {(drill || starting) && <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-[1fr_1fr_1.35fr]">
         {teamRoles.map((role) => (
-          <TeamPanel key={role} role={role} team={teams[role]} ready={Boolean(drill?.sessions[role]) && !starting}
+          <TeamPanel key={`${role}-${teams[role].phase.kind === "leased"
+            ? `${teams[role].phase.lease.taskId}:${teams[role].phase.lease.leaseId}` : teams[role].phase.kind}`} role={role} team={teams[role]}
+            ready={Boolean(drill?.sessions[role]) && !starting}
             highlighted={step.target === role && !over} now={serverNow} over={over}
             onClaim={() => void locked(role, () => claimNext(role))}
-            onComplete={(report) => void locked(role, () => complete(role, report))} />
+            onComplete={(report) => locked(role, () => complete(role, report))} />
         ))}
         <div className="md:col-span-2 lg:col-span-1">
           <OfficerPanel state={officer} ready={Boolean(drill?.sessions.officer) && officer.loaded && !starting}

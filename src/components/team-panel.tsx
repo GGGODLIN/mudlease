@@ -14,7 +14,7 @@ interface TeamPanelProps {
   now: number;
   over: boolean;
   onClaim: () => void;
-  onComplete: (report: string) => void;
+  onComplete: (report: string) => Promise<boolean | null>;
 }
 
 const accents: Record<TeamRole, { ring: string; chip: string; bar: string }> = {
@@ -92,11 +92,10 @@ export function TeamPanel({ role, team, ready, highlighted, now, over, onClaim, 
       {team.failure && <ErrorNotice failure={team.failure} />}
 
       {holding ? (
-        <form className="flex flex-col gap-2" onSubmit={(event) => {
+        <form className="flex flex-col gap-2" onSubmit={async (event) => {
           event.preventDefault();
           if (!report.trim()) return;
-          onComplete(report.trim());
-          setReport("");
+          if (await onComplete(report.trim())) setReport("");
         }}>
           <label className="flex flex-col gap-1 text-sm font-medium text-stone-700">
             {copy.reportLabel}

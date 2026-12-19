@@ -5,7 +5,7 @@ import { createClient } from "@aws-amplifygen3/backend-client-js";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { createLeaseCoordinator, leaseSeconds } from "../core/lease-coordinator";
 import type { Drill, LeaseStore, StoredTask, TaskSeed } from "../core/lease-ports";
-import { checkOperationBudget, externalCall, operationLockSeconds, withOperationBudget } from "./drill-budget";
+import { checkOperationBudget, externalCall, operationLockSeconds, withCleanupBudget, withOperationBudget } from "./drill-budget";
 import { createDrillHttp, DrillError, roles, type Contact, type Member, type Panel, type Role } from "./drill-http";
 import { createQueuePool, queueSize } from "./drill-sqs";
 
@@ -74,9 +74,15 @@ async function readDrill(eventId: string) {
 }
 
 async function unlock(eventId: string, operation: string) {
-  checkOperationBudget();
-  data(await db().from("drills").update({ operation_id: null, operation_expires_at: null })
-    .eq("event_id", eventId).eq("operation_id", operation));
+  try {
+    await withCleanupBudget(async () => {
+      data(await db().from("drills").update({ operation_id: null, operation_expires_at: null })
+        .eq("event_id", eventId).eq("operation_id", operation));
+    });
+  } catch (error) {
+    console.log(JSON.stringify({ eventId, taskId: null, requestId: null, step: "unlock", result: "error",
+      errorCode: error instanceof DrillError ? error.code : "DRILL_UNLOCK_FAILED" }));
+  }
 }
 
 async function acquire(eventId: string, operation: string, cleanup: boolean, wait = true) {

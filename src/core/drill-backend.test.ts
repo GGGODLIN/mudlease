@@ -32,6 +32,7 @@ function setup(rows: (typeof old)[] = [old, live, gone]) {
   const storageRead = vi.fn(async (row: typeof old | null) => row);
   const locks = new Map<string, string>();
   const purgesFail = new Set<string>();
+  const unlockFail = { current: false };
   const logs = vi.spyOn(console, "log").mockImplementation(() => {});
   const authUsers = new Set<string>();
   fake.createUser.mockImplementation(async ({ email }) => {
@@ -97,6 +98,7 @@ function setup(rows: (typeof old)[] = [old, live, gone]) {
       const row = drills.get(event);
       if (!mutation) return ok(await storageRead(snapshot(row)));
       if (!row || (operation && locks.get(event) !== operation)) return ok(null);
+      if (unlockFail.current && mutation.operation_id === null) throw new Error("Unlock unavailable");
       if (mutation.phase) row.phase = mutation.phase;
       if (mutation.operation_id === null) locks.delete(event);
       return ok(snapshot(row));
@@ -114,11 +116,12 @@ function setup(rows: (typeof old)[] = [old, live, gone]) {
       maybeSingle: () => table === "drill_members" && !event ? Promise.resolve(ok({
         event_id: "live", account_id: "team", member_role: "team_a",
       })) : result(),
-      then: (resolve: (value: Awaited<ReturnType<typeof result>>) => unknown) => result().then(resolve),
+      then: (resolve: (value: Awaited<ReturnType<typeof result>>) => unknown, reject?: (error: unknown) => unknown) =>
+        result().then(resolve, reject),
     };
     return builder;
   });
-  return { drills, messages, purgesFail, calls, storageRead, locks, logs };
+  return { drills, messages, purgesFail, unlockFail, calls, storageRead, locks, logs };
 }
 
 async function post(action: string, actor?: string) {
@@ -201,4 +204,50 @@ test("a paused holder does not dispatch SQS requests after its lock can be taken
   expect.soft(await oldRequest).toMatchObject({ code: 504, data: { error: { code: "DRILL_OPERATION_TIMEOUT" } } });
   expect.soft(fixture.calls).not.toHaveBeenCalledWith("ReceiveMessageCommand", queueName("02"));
   expect(fixture.messages.get(queueName("02"))).toEqual(["replacement"]);
+});
+
+test("an exhausted operation budget still clears its lock before returning the original timeout", async () => {
+  const fixture = setup([live]);
+  const blocked = defer();
+  const resume = defer();
+  fixture.storageRead.mockImplementation(async (row) => {
+    if (fixture.locks.has(live.event_id)) {
+      blocked.open();
+      await resume.done;
+    }
+    return row;
+  });
+
+  const request = post("claim", "team");
+  await blocked.done;
+  expect(fixture.locks.has(live.event_id)).toBe(true);
+  vi.setSystemTime(time + 45_001);
+  resume.open();
+
+  expect(await request).toMatchObject({ code: 504, data: { error: { code: "DRILL_OPERATION_TIMEOUT" } } });
+  expect(fixture.locks.has(live.event_id)).toBe(false);
+});
+
+test("a failed unlock is logged without replacing the operation error", async () => {
+  const fixture = setup([live]);
+  fixture.unlockFail.current = true;
+  const blocked = defer();
+  const resume = defer();
+  fixture.storageRead.mockImplementation(async (row) => {
+    if (fixture.locks.has(live.event_id)) {
+      blocked.open();
+      await resume.done;
+    }
+    return row;
+  });
+
+  const request = post("claim", "team");
+  await blocked.done;
+  vi.setSystemTime(time + 45_001);
+  resume.open();
+
+  expect(await request).toMatchObject({ code: 504, data: { error: { code: "DRILL_OPERATION_TIMEOUT" } } });
+  expect(fixture.logs.mock.calls.map(([line]) => JSON.parse(line))).toContainEqual({
+    eventId: live.event_id, taskId: null, requestId: null, step: "unlock", result: "error", errorCode: "DRILL_UNLOCK_FAILED",
+  });
 });

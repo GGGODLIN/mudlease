@@ -428,3 +428,47 @@ test("三個面板各自用獨立的 memory session：請求帶不同 JWT，甲�
     afterTeamARevoked: { teamBCompleteHttp: completed.status(), officerBoardHttp: board.status() },
   });
 });
+
+test("部分面板登入失敗時顯示原錯誤並釋放新演練", async ({ page, traffic }) => {
+  await page.route("**/auth/sign-in/email", async (route) => {
+    const body = route.request().postDataJSON() as { email?: string } | null;
+    if (body?.email?.includes("-team_a@")) return route.abort();
+    return route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start drill", exact: true }).click();
+  await expect(page.getByTestId("panel-error")).toBeVisible();
+  await expect(page.getByTestId("panel-error")).toContainText("NETWORK_UNREACHABLE");
+  await expect.poll(() => traffic.calls.filter((call) => call.action === "end")).toHaveLength(1);
+  expect(traffic.calls.filter((call) => call.action === "end")[0]).toMatchObject({ status: 200 });
+});
+
+test("重連查詢 reject 時清掉 busy 並顯示錯誤", async ({ page }) => {
+  await startDrill(page);
+  const teamA = panel(page, "team_a");
+  await claimLease(page, "team_a");
+  await page.route("**/rest/task_contacts**", (route) => route.abort());
+  await setVisibility(page, "hidden");
+  await setVisibility(page, "visible");
+  await expect(teamA.getByTestId("panel-error")).toBeVisible();
+  await expect(teamA.getByTestId("team-status")).not.toContainText("Rechecking");
+});
+
+test("回報失敗保留草稿，成功後才清空", async ({ page }) => {
+  await startDrill(page);
+  const teamA = panel(page, "team_a");
+  await claimLease(page, "team_a");
+  const input = teamA.getByLabel("One-line report");
+  await input.fill("Doorway cleared");
+  await page.route("**/api/drills/complete", (route) => route.fulfill({
+    status: 502, contentType: "application/json",
+    json: { error: { code: "DATABASE_WRITE_FAILED", message: "DATABASE_WRITE_FAILED" }, requestId: "e2e-complete-failure" },
+  }));
+  await teamA.getByRole("button", { name: "Mark done" }).click();
+  await expect(teamA.getByTestId("panel-error")).toBeVisible();
+  await expect(input).toHaveValue("Doorway cleared");
+  await page.unroute("**/api/drills/complete");
+  await teamA.getByRole("button", { name: "Mark done" }).click();
+  await expect(teamA.getByTestId("team-status")).toContainText("Marked done");
+  await expect(input).toHaveCount(0);
+});
