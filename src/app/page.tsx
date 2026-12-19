@@ -1,69 +1,56 @@
-import Image from "next/image";
+import { DrillApp } from "@/components/drill-app";
+
+const preview = [
+  { title: "甲隊領走一戶", body: "拿到地址電話，和一個 30 秒的租約倒數。" },
+  { title: "倒數歸零", body: "甲隊沒回報完工：畫面上的地址電話立刻收起，資料庫也不再讓甲隊讀到。" },
+  { title: "乙隊領到同一戶", body: "這戶自動回到待派；地址電話跟著乙隊的新租約出現。" },
+];
+
+const mechanics = [
+  { title: "租約＝Amazon SQS", body: "領取時把這戶的訊息設成 30 秒內別隊收不到；到期沒完工，訊息自己回到佇列，不用排程。" },
+  { title: "地址電話＝資料庫逐列權限", body: "Amplify Gen 3 的 Postgres row level security 只讓持有有效租約的那一隊讀到地址電話。" },
+  { title: "連續 3 次到期＝轉公所", body: "SQS dead-letter queue 接住一直沒人做完的戶，幹事看板顯示「待公所接手」。" },
+];
+
+function Hero() {
+  return (
+    <section className="grid gap-8 lg:grid-cols-[1.15fr_1fr] lg:items-center">
+      <div>
+        <p className="text-sm font-semibold tracking-wide text-amber-700">颱風過後的清淤派工</p>
+        <h1 className="mt-2 text-4xl font-bold leading-tight tracking-tight text-stone-900 sm:text-5xl">
+          認領會過期，<br />住戶才不會白等。
+        </h1>
+        <p className="mt-4 max-w-xl text-lg leading-relaxed text-stone-700">
+          一戶在群組裡被標成「已派」，那隊撤走後就沒人收回，其他隊看到「已派」都跳過。
+          MudLease 把認領變成會到期的租約：期限內沒回報完工，這戶自動回到待派，地址電話也同時從那一隊消失。
+        </p>
+      </div>
+      <ol className="flex flex-col gap-3 rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+        <li className="text-sm font-semibold text-stone-500">2 分鐘演練，你會看到</li>
+        {preview.map((item, index) => (
+          <li key={item.title} className="flex gap-3">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-amber-500 text-sm font-bold text-white">{index + 1}</span>
+            <p className="text-stone-800"><span className="font-semibold">{item.title}</span>：{item.body}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function Mechanics() {
+  return (
+    <section className="grid gap-3 sm:grid-cols-3" aria-label="運作方式">
+      {mechanics.map((item) => (
+        <div key={item.title} className="rounded-2xl border border-stone-200 bg-white p-4">
+          <h2 className="font-semibold text-stone-900">{item.title}</h2>
+          <p className="mt-1 text-sm leading-relaxed text-stone-600">{item.body}</p>
+        </div>
+      ))}
+    </section>
+  );
+}
 
 export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
-  );
+  return <DrillApp hero={<Hero />} details={<Mechanics />} />;
 }
