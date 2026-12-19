@@ -93,23 +93,24 @@ alter table public.task_contacts enable row level security;
 alter table public.leases enable row level security;
 alter table public.household_statements enable row level security;
 
--- Bootstrap and teardown need to run before and after any panel's session.
+-- Only the server can verify queue receipts and transition preconditions before writing.
 grant select, insert, delete on public.drills to service_role;
 grant insert on public.drill_members to service_role;
 grant insert on public.households to service_role;
-grant insert on public.tasks to service_role;
+grant select, insert, update (dead_lettered) on public.tasks to service_role;
 grant insert on public.task_contacts to service_role;
-grant insert on public.household_statements to service_role;
+grant select, insert, update (completion_report, cleanup_receipt) on public.leases to service_role;
+grant select, insert, update (adopted) on public.household_statements to service_role;
 
 grant select on public.drills to authenticated;
 grant select on public.drill_members to authenticated;
 grant select on public.households to authenticated;
-grant select, update (dead_lettered) on public.tasks to authenticated;
+grant select on public.tasks to authenticated;
 grant select on public.task_contacts to authenticated;
--- Issuing a lease requires a trusted queue delivery; a panel cannot mint leases or read queue handles.
-grant select (event_id, task_id, lease_id, holder_account_id, starts_at, expires_at, completion_report),
-  update (completion_report) on public.leases to authenticated;
-grant select, update (adopted) on public.household_statements to authenticated;
+-- Queue handles are only needed by the server to reconcile deliveries.
+grant select (event_id, task_id, lease_id, holder_account_id, starts_at, expires_at, completion_report)
+  on public.leases to authenticated;
+grant select on public.household_statements to authenticated;
 
 create policy drill_members_read_self on public.drill_members for select to authenticated
   using (account_id = (select auth.uid()));
@@ -130,45 +131,17 @@ create policy tasks_read_own on public.tasks for select to authenticated
     select 1 from public.drill_members m where m.event_id = tasks.event_id and m.account_id = (select auth.uid())
   ));
 
-create policy tasks_update_referral_officer on public.tasks for update to authenticated
-  using (exists (
-    select 1 from public.drill_members m
-    where m.event_id = tasks.event_id and m.account_id = (select auth.uid()) and m.member_role = 'officer'
-  ))
-  with check (exists (
-    select 1 from public.drill_members m
-    where m.event_id = tasks.event_id and m.account_id = (select auth.uid()) and m.member_role = 'officer'
-  ));
-
 create policy leases_read_own_drill on public.leases for select to authenticated
   using (exists (
     select 1 from public.drill_members m where m.event_id = leases.event_id and m.account_id = (select auth.uid())
   ));
 
-create policy leases_complete_as_holder on public.leases for update to authenticated
-  using (
-    completion_report is null
-    and starts_at <= statement_timestamp() and expires_at > statement_timestamp()
-    and holder_account_id = (select auth.uid())
-    and exists (
-      select 1 from public.drill_members m
-      where m.event_id = leases.event_id and m.account_id = (select auth.uid()) and m.member_role <> 'officer'
-    )
-  )
-  with check (
-    completion_report is not null
-    and starts_at <= statement_timestamp() and expires_at > statement_timestamp()
-    and holder_account_id = (select auth.uid())
-    and exists (
-      select 1 from public.drill_members m
-      where m.event_id = leases.event_id and m.account_id = (select auth.uid()) and m.member_role <> 'officer'
-    )
-  );
-
 create policy task_contacts_read_authorized on public.task_contacts for select to authenticated
   using (exists (
     select 1 from public.drill_members m
+    join public.drills d on d.event_id = m.event_id
     where m.event_id = task_contacts.event_id and m.account_id = (select auth.uid())
+      and d.ends_at > statement_timestamp()
       and (
         m.member_role = 'officer' or (
           exists (
@@ -188,16 +161,6 @@ create policy task_contacts_read_authorized on public.task_contacts for select t
 
 create policy household_statements_read_officer on public.household_statements for select to authenticated
   using (exists (
-    select 1 from public.drill_members m
-    where m.event_id = household_statements.event_id and m.account_id = (select auth.uid()) and m.member_role = 'officer'
-  ));
-
-create policy household_statements_adopt_officer on public.household_statements for update to authenticated
-  using (not superseded and exists (
-    select 1 from public.drill_members m
-    where m.event_id = household_statements.event_id and m.account_id = (select auth.uid()) and m.member_role = 'officer'
-  ))
-  with check (not superseded and exists (
     select 1 from public.drill_members m
     where m.event_id = household_statements.event_id and m.account_id = (select auth.uid()) and m.member_role = 'officer'
   ));

@@ -69,15 +69,27 @@ beforeAll(async () => {
 
 afterAll(() => db.close());
 
-async function asRole<T>(accountId: string | null, run: () => Promise<T>, role = "authenticated") {
+type BrowserRole = "anon" | "authenticated";
+
+async function withRollback<T>(run: () => Promise<T>) {
   await db.exec("begin");
   try {
-    await db.query("select set_config('request.jwt.claim.sub', $1, true)", [accountId ?? ""]);
-    await db.exec(role === "anon" ? "set local role anon" : "set local role authenticated");
     return await run();
   } finally {
     await db.exec("rollback");
   }
+}
+
+async function setBrowserRole(role: BrowserRole, accountId: string | null) {
+  await db.query("select set_config('request.jwt.claim.sub', $1, true)", [accountId ?? ""]);
+  await db.exec(`set local role ${role}`);
+}
+
+async function asRole<T>(accountId: string | null, run: () => Promise<T>, role: BrowserRole = "authenticated") {
+  return withRollback(async () => {
+    await setBrowserRole(role, accountId);
+    return run();
+  });
 }
 
 const reads = {
@@ -142,6 +154,27 @@ test("資料庫查詢時間等於到期時間時，兩條讀取路徑都撤回�
   }
 });
 
+test.each([
+  { label: "持有有效租約的隊", accountId: "team-a1" },
+  { label: "同場幹事", accountId: "officer-a" },
+])("演練結束後收回聯絡資料｜$label", async ({ accountId }) => {
+  await withRollback(async () => {
+    await setBrowserRole("authenticated", accountId);
+    for (const sql of Object.values(reads)) {
+      expect((await db.query(sql, ["alpha", "open"])).rows).toEqual([visibleContact]);
+    }
+
+    await db.exec("reset role");
+    await db.exec(`update public.drills set ends_at = statement_timestamp() - interval '1 second'
+      where event_id = 'alpha'`);
+    expect((await db.query(reads.直接讀表, ["alpha", "open"])).rows).toEqual([visibleContact]);
+    await setBrowserRole("authenticated", accountId);
+    for (const [path, sql] of Object.entries(reads)) {
+      expect.soft((await db.query(sql, ["alpha", "open"])).rows, path).toEqual([]);
+    }
+  });
+});
+
 test("幹事看板不加場次條件也只會列出並計入本場任務", async () => {
   const sql = "select event_id, task_id, count(*) over ()::int as total from public.tasks order by event_id, task_id";
   const alpha = await asRole("officer-a", () => db.query(sql));
@@ -156,24 +189,17 @@ test("幹事看板不加場次條件也只會列出並計入本場任務", async
 
 test("建表 migration 同時定義 grant、啟用 RLS、每操作一條具所有權的 policy", async () => {
   const files = await Promise.all(migrationFiles.map((file) => readFile(new URL(file, migrationDir), "utf8")));
-  const contracts = [
-    ["drills", ["SELECT"]], ["drill_members", ["SELECT"]], ["households", ["SELECT"]],
-    ["tasks", ["SELECT", "UPDATE"]], ["task_contacts", ["SELECT"]], ["leases", ["SELECT", "UPDATE"]],
-    ["household_statements", ["SELECT", "UPDATE"]],
-  ] as const;
-  for (const [table, operations] of contracts) {
+  const tables = ["drills", "drill_members", "households", "tasks", "task_contacts", "leases", "household_statements"];
+  for (const table of tables) {
     const sql = files.find((file) => new RegExp(`create table public\\.${table}\\s*\\(`, "i").test(file)) ?? "";
     expect.soft(sql.length > 0, `${table}: create table`).toBe(true);
     expect.soft(new RegExp(`grant [^;]+ on public\\.${table}\\s+to authenticated`, "i").test(sql), `${table}: grant`).toBe(true);
     expect.soft(new RegExp(`alter table public\\.${table}\\s+enable row level security`, "i").test(sql), `${table}: RLS`).toBe(true);
     const { rows } = await db.query(
-      `select cmd, roles::text, coalesce(qual, '') like '%auth.uid()%' as ownership,
-        (cmd <> 'UPDATE' or coalesce(with_check, '') like '%auth.uid()%') as update_check
+      `select cmd, roles::text, coalesce(qual, '') like '%auth.uid()%' as ownership
         from pg_policies where schemaname = 'public' and tablename = $1 order by cmd`, [table],
     );
-    expect.soft(rows, `${table}: policies`).toEqual(operations.map((cmd) => ({
-      cmd, roles: "{authenticated}", ownership: true, update_check: true,
-    })));
+    expect.soft(rows, `${table}: policies`).toEqual([{ cmd: "SELECT", roles: "{authenticated}", ownership: true }]);
   }
   for (const [index, sql] of files.entries()) {
     expect.soft(/using\s*\(\s*true\s*\)|security\s+definer|disable\s+row\s+level\s+security/i.test(sql), migrationFiles[index]).toBe(false);
@@ -197,9 +223,12 @@ test("同戶互斥說法顯示待確認，幹事採用一則後更新需求而�
     const expectedState = [{ task_id: "open", dead_lettered: false, lease_id: 1, completion_report: null }];
     expect((await db.query(needs)).rows).toEqual([{ need_description: "待確認" }]);
     expect((await db.query(state)).rows).toEqual(expectedState);
+    await db.exec("set local role service_role");
     const adopted = await db.query(`update public.household_statements set adopted = true
-      where household_id = 'house-1' and source_id = 'dispatcher' returning original_text, adopted`);
+      where event_id = 'alpha' and household_id = 'house-1' and source_id = 'dispatcher'
+      returning original_text, adopted`);
     expect(adopted.rows).toEqual([{ original_text: "Already cleared", adopted: true }]);
+    await setBrowserRole("authenticated", "officer-a");
     expect((await db.query(needs)).rows).toEqual([{ need_description: "Already cleared" }]);
     expect((await db.query(state)).rows).toEqual(expectedState);
   });
@@ -219,20 +248,133 @@ test("同一任務拒絕重疊的租約區間，但同一到期點可交給下�
   }
 });
 
-test("只有有效租約持有隊可以寫完工，寫入後立即讀不到聯絡資料", async () => {
-  const complete = () => db.query(`update public.leases set completion_report = 'Clear'
-    where event_id = 'alpha' and task_id in ('open', 'expired') returning task_id, completion_report`);
-  expect((await asRole("team-a2", complete)).rows).toEqual([]);
-  await asRole("team-a1", async () => {
-    expect((await complete()).rows).toEqual([{ task_id: "open", completion_report: "Clear" }]);
-    expect((await db.query(reads.直接讀表, ["alpha", "open"])).rows).toEqual([]);
-  });
-});
-
-test("沒有有效租約的隊伍不能自行寫入租約取得聯絡資料", async () => {
-  const insert = () => db.exec(`insert into public.leases (
+const writes = [
+  {
+    label: "刪除演練",
+    table: "drills",
+    accountId: "officer-b",
+    sql: "delete from public.drills where event_id = 'beta'",
+    state: "select queue_group_id from public.drills where event_id = 'beta'",
+    before: [{ queue_group_id: "group-b" }],
+    after: [],
+    writer: "service_role",
+  },
+  {
+    label: "刪除演練成員",
+    table: "drill_members",
+    accountId: "team-b2",
+    sql: "delete from public.drill_members where event_id = 'beta' and account_id = 'team-b2'",
+    state: "select member_role from public.drill_members where event_id = 'beta' and account_id = 'team-b2'",
+    before: [{ member_role: "team_b" }],
+    after: [],
+    writer: "owner",
+  },
+  {
+    label: "新增戶別",
+    table: "households",
+    accountId: "officer-a",
+    sql: "insert into public.households (event_id, household_id) values ('alpha', 'house-4')",
+    state: `select household_id from public.households
+      where event_id = 'alpha' and household_id in ('house-1', 'house-4') order by household_id`,
+    before: [{ household_id: "house-1" }],
+    after: [{ household_id: "house-1" }, { household_id: "house-4" }],
+    writer: "service_role",
+  },
+  {
+    label: "標記轉介",
+    table: "tasks",
+    accountId: "officer-a",
+    sql: "update public.tasks set dead_lettered = true where event_id = 'alpha' and task_id = 'open'",
+    state: "select dead_lettered from public.tasks where event_id = 'alpha' and task_id = 'open'",
+    before: [{ dead_lettered: false }],
+    after: [{ dead_lettered: true }],
+    writer: "service_role",
+  },
+  {
+    label: "修改聯絡資料",
+    table: "task_contacts",
+    accountId: "team-a1",
+    sql: "update public.task_contacts set phone = '000-199' where event_id = 'alpha' and task_id = 'open'",
+    state: "select address, phone from public.task_contacts where event_id = 'alpha' and task_id = 'open'",
+    before: [visibleContact],
+    after: [{ ...visibleContact, phone: "000-199" }],
+    writer: "owner",
+  },
+  {
+    label: "寫入完工回報",
+    table: "leases",
+    accountId: "team-a1",
+    sql: "update public.leases set completion_report = 'Clear' where event_id = 'alpha' and task_id = 'open'",
+    state: "select completion_report from public.leases where event_id = 'alpha' and task_id = 'open'",
+    before: [{ completion_report: null }],
+    after: [{ completion_report: "Clear" }],
+    writer: "service_role",
+  },
+  {
+    label: "新增租約",
+    table: "leases",
+    accountId: "team-a2",
+    sql: `insert into public.leases (
       event_id, task_id, lease_id, holder_account_id, message_id, receipt_handle, starts_at, expires_at
     ) values ('alpha', 'expired', 2, 'team-a2', 'next-message', 'next-receipt',
-      statement_timestamp(), statement_timestamp() + interval '30 seconds')`);
-  await expect(asRole("team-a2", insert)).rejects.toMatchObject({ code: "42501" });
+      statement_timestamp(), statement_timestamp() + interval '30 seconds')`,
+    state: `select lease_id, holder_account_id from public.leases
+      where event_id = 'alpha' and task_id = 'expired' order by lease_id`,
+    before: [{ lease_id: 1, holder_account_id: "team-a1" }],
+    after: [{ lease_id: 1, holder_account_id: "team-a1" }, { lease_id: 2, holder_account_id: "team-a2" }],
+    writer: "service_role",
+  },
+  {
+    label: "採用說法",
+    table: "household_statements",
+    accountId: "officer-a",
+    sql: `update public.household_statements set adopted = true
+      where event_id = 'alpha' and household_id = 'house-1' and source_id = 'dispatcher'`,
+    state: `select adopted from public.household_statements
+      where event_id = 'alpha' and household_id = 'house-1' and source_id = 'dispatcher'`,
+    before: [{ adopted: false }],
+    after: [{ adopted: true }],
+    writer: "service_role",
+  },
+];
+
+const browserRoles = ["anon", "authenticated"] as const;
+
+test.each(writes)("瀏覽器寫入拒絕｜$label", async ({ table, accountId, sql, state, before }) => {
+  for (const role of browserRoles) {
+    await withRollback(async () => {
+      const { rows: privileges } = await db.query(`select
+        has_any_column_privilege($1, $2, 'INSERT') as can_insert,
+        has_any_column_privilege($1, $2, 'UPDATE') as can_update,
+        has_table_privilege($1, $2, 'DELETE') as can_delete`, [role, `public.${table}`]);
+      expect.soft(privileges, `${role} ${table} DML grants`).toEqual([
+        { can_insert: false, can_update: false, can_delete: false },
+      ]);
+
+      expect((await db.query(state)).rows).toEqual(before);
+      await setBrowserRole(role, role === "authenticated" ? accountId : null);
+      await db.exec("savepoint browser_write");
+      const affected = await db.query(`${sql} returning 1 as written`).then(
+        ({ rows }) => rows,
+        async (error: unknown) => {
+          expect(error).toMatchObject({ code: "42501" });
+          await db.exec("rollback to savepoint browser_write");
+          return [];
+        },
+      );
+      await db.exec("reset role");
+      expect.soft(affected, `${role} affected rows`).toEqual([]);
+      expect.soft((await db.query(state)).rows, `${role} state before rollback`).toEqual(before);
+    });
+  }
+});
+
+test.each(writes)("寫入正向對照｜$label（$writer）", async ({ sql, state, before, after, writer }) => {
+  await withRollback(async () => {
+    expect((await db.query(state)).rows).toEqual(before);
+    if (writer === "service_role") await db.exec("set local role service_role");
+    expect((await db.query(`${sql} returning 1 as written`)).rows).toEqual([{ written: 1 }]);
+    await db.exec("reset role");
+    expect((await db.query(state)).rows).toEqual(after);
+  });
 });
