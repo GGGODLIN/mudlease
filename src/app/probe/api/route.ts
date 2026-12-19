@@ -1,6 +1,5 @@
 import { createClient } from "@aws-amplifygen3/backend-client-js";
 import {
-  GetQueueAttributesCommand,
   ReceiveMessageCommand,
   SendMessageCommand,
   SQSClient,
