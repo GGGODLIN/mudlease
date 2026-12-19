@@ -117,7 +117,7 @@ export class MemoryLeaseStore implements LeaseStore {
     if (this.events.has(drill.eventId)) throw new Error("Drill already exists");
     this.events.set(drill.eventId, {
       drill: { ...drill },
-      tasks: new Map(tasks.map((task) => [task.id, { ...task, leases: [], completion: null, deadLettered: false }])),
+      tasks: new Map(tasks.map(({ id }) => [id, { id, leases: [], completion: null, deadLettered: false }])),
     });
   }
 

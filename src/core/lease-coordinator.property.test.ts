@@ -205,7 +205,7 @@ const calibrations: Record<Invariant, { actions: Action[]; corrupt: (frame: Fram
   "P1(a)": { actions: [take], corrupt: (frame) => ({ ...frame, liveCounts: new Map([["house-1", 2]]) }) },
   "P1(b)": { actions: [take], corrupt: (frame) => ({ ...frame, rows: [frame.rows[0], frame.rows[0]] }) },
   "P1(c)": { actions: [take, finish, take], corrupt: (frame) => ({ ...frame,
-    outcome: { status: "leased", taskId: "house-1", leaseId: 2, expiresAt: 30_000, teamId: "A", address: "Example street 1", phone: "000-001" },
+    outcome: { status: "leased", taskId: "house-1", leaseId: 2, expiresAt: 30_000, teamId: "A" },
   }) },
   "P3(a)": { actions: [take, expire], corrupt: (frame) => ({ ...frame, rows: [{ ...frame.rows[0], missedLeases: 0 }] }) },
   "P3(b)": { actions: referral, corrupt: (frame) => ({ ...frame,

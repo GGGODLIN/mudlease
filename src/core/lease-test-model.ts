@@ -189,8 +189,7 @@ export class LeaseModel {
       const id = task.leases.length + 1;
       letter.nextAt = this.now + this.initial.leaseMs;
       task.leases.push({ id, expiresAt: letter.nextAt, teamId });
-      return { status: "leased", taskId: task.seed.id, teamId, expiresAt: letter.nextAt, leaseId: id,
-        address: task.seed.address, phone: task.seed.phone };
+      return { status: "leased", taskId: task.seed.id, teamId, expiresAt: letter.nextAt, leaseId: id };
     }
     return { status: "empty" };
   }

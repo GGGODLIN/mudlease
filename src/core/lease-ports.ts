@@ -51,7 +51,8 @@ export interface Completion {
   cleanupReceipt: string | null;
 }
 
-export interface StoredTask extends TaskSeed {
+export interface StoredTask {
+  id: string;
   leases: readonly Lease[];
   completion: Completion | null;
   deadLettered: boolean;

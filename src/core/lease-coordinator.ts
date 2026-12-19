@@ -1,7 +1,7 @@
 import type { Drill, Lease, LeaseStore, StartDrill, StoredTask, TaskSeed, WorkQueue } from "./lease-ports";
 
 const drillLengthMs = 2 * 60 * 60 * 1_000;
-const leaseSeconds = 30;
+export const leaseSeconds = 30;
 const referralThreshold = 3;
 
 export interface Claim {
@@ -10,8 +10,6 @@ export interface Claim {
   teamId: string;
   leaseId: number;
   expiresAt: number;
-  address: string;
-  phone: string;
 }
 
 export type ClaimResult = Claim
@@ -47,7 +45,7 @@ function missedLeases(task: StoredTask, now: number) {
   return task.leases.filter((lease) => lease.expiresAt <= now && lease.id !== task.completion?.leaseId).length;
 }
 
-function boardRow(task: StoredTask, now: number): BoardRow {
+export function boardRow(task: StoredTask, now: number): BoardRow {
   const row = { id: task.id, missedLeases: missedLeases(task, now) };
   if (task.completion) return { ...row, state: "completed", report: task.completion.report };
   if (row.missedLeases >= referralThreshold) return { ...row, state: "referred", reason: "lease-expired" };
@@ -119,7 +117,7 @@ export function createLeaseCoordinator({ queue, store, now }: { queue: WorkQueue
         const claimedAt = now();
         if (claimedAt >= drill.endsAt) return { status: "ended" };
         if (claimedAt >= expiresAt) return { status: "empty" };
-        return { status: "leased", taskId, teamId, leaseId, expiresAt, address: task.address, phone: task.phone };
+        return { status: "leased", taskId, teamId, leaseId, expiresAt };
       }
       return { status: "ended" };
     });
@@ -147,7 +145,7 @@ export function createLeaseCoordinator({ queue, store, now }: { queue: WorkQueue
     });
   }
 
-  async function readBoard(eventId: string): Promise<BoardRow[]> {
+  async function reconcile(eventId: string, strict: boolean): Promise<readonly StoredTask[]> {
     return store.withEventLock(eventId, async () => {
       const drill = await store.readDrill(eventId);
       if (!drill) return [];
@@ -165,14 +163,20 @@ export function createLeaseCoordinator({ queue, store, now }: { queue: WorkQueue
         if (!task.completion?.cleanupReceipt) continue;
         try {
           await queue.delete(group, "dispatch", task.completion.cleanupReceipt);
-        } catch {
+        } catch (error) {
+          if (strict) throw error;
           continue;
         }
         await store.writeCompletion(eventId, task.id, { ...task.completion, cleanupReceipt: null });
       }
-      const readAt = now();
-      return tasks.map((task) => boardRow(task, readAt));
+      return tasks;
     });
+  }
+
+  async function readBoard(eventId: string): Promise<BoardRow[]> {
+    const tasks = await reconcile(eventId, false);
+    const readAt = now();
+    return tasks.map((task) => boardRow(task, readAt));
   }
 
   async function returnToDispatch(eventId: string, taskId: string): Promise<boolean> {
@@ -191,5 +195,7 @@ export function createLeaseCoordinator({ queue, store, now }: { queue: WorkQueue
     });
   }
 
-  return { startDrill, claimNext, complete, readBoard, returnToDispatch };
+  return { startDrill, claimNext, complete, readBoard, returnToDispatch,
+    reconcile: async (eventId: string) => { await reconcile(eventId, true); },
+  };
 }

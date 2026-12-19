@@ -28,7 +28,7 @@ test("01 開場後甲隊獨占 30 秒，到期乙隊取得同一戶", async () =
   expect.soft(started.endsAt).toBe(7_200_000);
   expect.soft(queue.inspect(queueGroupId)).toMatchObject([{ eventId, taskId: house.id }]);
   expect.soft(await claim()).toEqual({ status: "leased", taskId: house.id, teamId: "A", leaseId: 1,
-    expiresAt: 30_000, address: house.address, phone: house.phone });
+    expiresAt: 30_000 });
   expect.soft(await claim("B")).toEqual({ status: "empty" });
   setTime(30_000);
   expect(await claim("B")).toMatchObject({ status: "leased", taskId: house.id, leaseId: 2, teamId: "B", expiresAt: 60_000 });
@@ -84,7 +84,7 @@ test("租約寫入後若回應延遲到租約已到期，只交給下一個持�
   await coordinator.startDrill(drill);
   expect.soft(await coordinator.claimNext(eventId, "A")).toEqual({ status: "empty" });
   expect(await coordinator.claimNext(eventId, "B")).toMatchObject({ status: "leased", taskId: house.id,
-    leaseId: 2, expiresAt: 60_000, address: house.address });
+    leaseId: 2, teamId: "B", expiresAt: 60_000 });
 });
 
 test("05 寫入失敗不回傳地址，立即重現並保留接收次數", async () => {
@@ -93,7 +93,7 @@ test("05 寫入失敗不回傳地址，立即重現並保留接收次數", async
   expect.soft(await claim()).toEqual({ status: "storage-error" });
   expect.soft((await store.readTask(eventId, house.id))?.leases).toEqual([]);
   expect.soft(queue.inspect(queueGroupId)).toMatchObject([{ taskId: house.id, visibleAt: 0, receiveCount: 1 }]);
-  expect.soft(await claim("B")).toMatchObject({ status: "leased", taskId: house.id, leaseId: 1, address: house.address });
+  expect.soft(await claim("B")).toEqual({ status: "leased", taskId: house.id, leaseId: 1, teamId: "B", expiresAt: 30_000 });
   expect(queue.inspect(queueGroupId)).toMatchObject([{ taskId: house.id, receiveCount: 2 }]);
 });
 
