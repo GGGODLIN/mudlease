@@ -48,6 +48,31 @@ test("signInPanel turns a rejected offline SDK login into a Failure", async () =
   } });
 });
 
+test("signInPanel keeps a non-fetch TypeError under the action fallback", async () => {
+  fake.signIn.mockRejectedValue(new TypeError("Cannot read properties of undefined"));
+  const { signInPanel } = await loadPanelSession();
+
+  const result = await signInPanel("team_a", "event-1", { email: "a@example.invalid", password: "secret" });
+
+  expect(result).toEqual({ ok: false, failure: {
+    code: "SIGN_IN_FAILED", status: 0, requestId: null, detail: "Cannot read properties of undefined",
+  } });
+});
+
+test.each(["Failed to fetch", "NetworkError", "Load failed", "fetch failed"])(
+  "signInPanel maps a fetch network error (%s) to NETWORK_UNREACHABLE",
+  async (message) => {
+    fake.signIn.mockRejectedValue(new TypeError(message));
+    const { signInPanel } = await loadPanelSession();
+
+    const result = await signInPanel("team_a", "event-1", { email: "a@example.invalid", password: "secret" });
+
+    expect(result).toEqual({ ok: false, failure: {
+      code: "NETWORK_UNREACHABLE", status: 0, requestId: null, detail: message,
+    } });
+  },
+);
+
 test("readLeaseView turns a rejected contact query into a Failure", async () => {
   fake.from.mockImplementation((table: string) => table === "task_contacts"
     ? query({ status: 503, requestId: "read-request-1", message: "unavailable" }, true)

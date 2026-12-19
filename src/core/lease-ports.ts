@@ -48,6 +48,7 @@ export interface Lease {
 
 export interface Completion {
   leaseId: number;
+  teamId: string;
   report: string;
   cleanupReceipt: string | null;
 }

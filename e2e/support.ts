@@ -8,10 +8,10 @@ export const badges = ["DRILL | Fictional data", "LIVE: real SQS and database pe
 export const badgesZh = ["演練｜虛構資料", "LIVE：真實 SQS 與資料庫權限"] as const;
 export const htmlLang: Record<Lang, string> = { en: "en", zh: "zh-Hant-TW" };
 export const toggleLabel: Record<Lang, string> = { en: "中文", zh: "English" };
-// The server writes the fictional script in Chinese (src/server/drill-backend.ts); the page translates it by fixed IDs.
+// The server writes the bilingual fictional addresses and fixed-ID source statements (src/server/drill-backend.ts).
 export const fixture = {
-  "house-1": { zh: "演練地址：虛構里第一戶", en: "Drill address: 1 Fictional Village Road", phone: "000-000-0001" },
-  "house-2": { zh: "演練地址：虛構里第二戶", en: "Drill address: 2 Fictional Village Road", phone: "000-000-0002" },
+  "house-1": { zh: "演練地址：虛構里第一戶 / Drill address: 1 Fictional Village Road", en: "演練地址：虛構里第一戶 / Drill address: 1 Fictional Village Road", phone: "000-000-0001" },
+  "house-2": { zh: "演練地址：虛構里第二戶 / Drill address: 2 Fictional Village Road", en: "演練地址：虛構里第二戶 / Drill address: 2 Fictional Village Road", phone: "000-000-0002" },
 } as const;
 export const statementsText = {
   resident: { zh: { source: "住戶", text: "門口仍有積泥，需要清理。" }, en: { source: "Resident", text: "Mud is still piled at the door and needs clearing." } },

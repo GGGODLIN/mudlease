@@ -90,7 +90,8 @@ export class LeaseModel {
   private row(task: ModelTask, review = task.review): BoardRow {
     const row = { id: task.seed.id, missedLeases: this.misses(task) };
     const [live] = this.live(task);
-    if (task.closedBy !== null) return { ...row, state: "completed", report };
+    const completed = task.closedBy === null ? undefined : task.leases.find((lease) => lease.id === task.closedBy);
+    if (completed) return { ...row, state: "completed", teamId: completed.teamId, report };
     if (row.missedLeases >= 3) return { ...row, state: "referred", reason: "lease-expired" };
     if (live) return { ...row, state: "leased", teamId: live.teamId, expiresAt: live.expiresAt };
     return { ...row, state: "pending", needsReview: review };

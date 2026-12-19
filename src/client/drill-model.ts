@@ -25,7 +25,7 @@ interface RowBase {
   needDescription: string | null;
 }
 export type BoardRow = RowBase & (
-  | { state: "completed"; report: string }
+  | { state: "completed"; teamId: string; report: string }
   | { state: "referred"; reason: string }
   | { state: "leased"; teamId: string; expiresAt: number }
   | { state: "pending"; needsReview: boolean }

@@ -213,7 +213,7 @@ test("only the holder can complete and the officer board reads fields with the o
   const board = await fixture.call("board", officer.accountId);
   expect.soft(board.code).toBe(200);
   expect.soft(fixture.board).toHaveBeenCalledWith(tokenFor(officer.accountId), officer.eventId);
-  expect(board.data).toMatchObject({ rows: [{ id: task.id, state: "completed", report, contact }] });
+  expect(board.data).toMatchObject({ rows: [{ id: task.id, state: "completed", teamId: alpha.accountId, report, contact }] });
 });
 
 test("third expiry after three claims sends the task to DLQ and reconciles the board", async () => {

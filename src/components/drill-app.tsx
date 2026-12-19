@@ -48,7 +48,6 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
   const [startFailure, setStartFailure] = useState<Failure | null>(null);
   const [teams, setTeams] = useState(freshTeams);
   const [officer, setOfficer] = useState(freshOfficer);
-  const [completedBy, setCompletedBy] = useState<Record<string, TeamRole>>({});
   const [now, setNow] = useState(0);
   const [offset, setOffset] = useState(0);
 
@@ -223,7 +222,6 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
     if (!current(active.eventId)) return false;
     if (result.ok) {
       settledRef.current.add(`${role}:${lease.taskId}:${lease.leaseId}`);
-      setCompletedBy((map) => ({ ...map, [lease.taskId]: role }));
       updateTeam(role, (team) => ({ ...team, busy: null, completed: [...team.completed, lease.taskId],
         phase: { kind: "completed", lease, report } }));
     } else {
@@ -278,7 +276,6 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
       setDrill(null);
       setTeams(teamsRef.current);
       setOfficer(officerRef.current);
-      setCompletedBy({});
       const result = await callDrill<StartResponse>("start", {});
       absorb(result.offset);
       if (!result.ok) {
@@ -423,7 +420,7 @@ export function DrillApp({ hero, details }: { hero: ReactNode; details: ReactNod
         ))}
         <div className="md:col-span-2 lg:col-span-1">
           <OfficerPanel state={officer} ready={Boolean(drill?.sessions.officer) && officer.loaded && !starting}
-            now={serverNow} over={over} teamOf={labels} completedBy={completedBy}
+            now={serverNow} over={over} teamOf={labels}
             onRefresh={() => void refreshBoard()}
             onReturn={(taskId) => void locked("officer", () => officerAct("returning", "return", { taskId }))}
             onAdopt={(householdId, sourceId) => void locked("officer", () => officerAct("adopting", "adopt", { householdId, sourceId }))} />

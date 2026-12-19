@@ -12,7 +12,6 @@ interface OfficerPanelProps {
   now: number;
   over: boolean;
   teamOf: Record<string, TeamRole>;
-  completedBy: Record<string, TeamRole>;
   onRefresh: () => void;
   onReturn: (taskId: string) => void;
   onAdopt: (householdId: string, sourceId: string) => void;
@@ -26,9 +25,10 @@ const chips: Record<BoardKey, string> = {
   review: "bg-orange-200 text-orange-950",
 };
 
-function holderOf(t: Copy, row: BoardRow, teamOf: Record<string, TeamRole>, completedBy: Record<string, TeamRole>): string {
-  if (row.state === "leased") return teamOf[row.teamId] ? t.roles[teamOf[row.teamId]] : t.officer.otherAccount;
-  if (row.state === "completed" && completedBy[row.id]) return t.roles[completedBy[row.id]];
+function holderOf(t: Copy, row: BoardRow, teamOf: Record<string, TeamRole>): string {
+  if (row.state === "leased" || row.state === "completed") {
+    return teamOf[row.teamId] ? t.roles[teamOf[row.teamId]] : t.officer.otherAccount;
+  }
   return "—";
 }
 
@@ -40,7 +40,7 @@ function needText(t: Copy, row: BoardRow): string {
   return source ? t.scenario.statement(row.householdId, source.source_id, row.needDescription) : row.needDescription;
 }
 
-export function OfficerPanel({ state, ready, now, over, teamOf, completedBy, onRefresh, onReturn, onAdopt }: OfficerPanelProps) {
+export function OfficerPanel({ state, ready, now, over, teamOf, onRefresh, onReturn, onAdopt }: OfficerPanelProps) {
   const { t } = useLanguage();
   const copy = t.officer;
   const busy = Boolean(state.acting);
@@ -77,7 +77,7 @@ export function OfficerPanel({ state, ready, now, over, teamOf, completedBy, onR
               </div>
               <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
                 <dt className="text-stone-500">{copy.holder}</dt>
-                <dd data-testid="board-holder" className="text-stone-900">{holderOf(t, row, teamOf, completedBy)}</dd>
+                <dd data-testid="board-holder" className="text-stone-900">{holderOf(t, row, teamOf)}</dd>
                 {row.state === "leased" && (
                   <>
                     <dt className="text-stone-500">{copy.lease}</dt>

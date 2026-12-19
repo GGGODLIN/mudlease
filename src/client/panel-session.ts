@@ -20,9 +20,12 @@ function asSdkError(error: unknown): SdkError {
   if (error && typeof error === "object") return error as SdkError;
   return error instanceof Error ? { name: error.name, message: error.message } : {};
 }
+function isFetchNetworkError(error: SdkError | null | undefined): boolean {
+  return error?.status === 0 || ["Failed to fetch", "NetworkError", "Load failed", "fetch failed"]
+    .some((message) => error?.message?.toLowerCase() === message.toLowerCase());
+}
 function fromSdk(error: SdkError | null | undefined, fallback: string, status = 0): Failure {
-  const offline = error?.status === 0 || error?.name === "TypeError";
-  const code = offline ? "NETWORK_UNREACHABLE" : error?.code ?? fallback;
+  const code = isFetchNetworkError(error) ? "NETWORK_UNREACHABLE" : error?.code ?? fallback;
   return failure(code, error?.status ?? status, error?.requestId ?? null, error?.message);
 }
 

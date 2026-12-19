@@ -30,7 +30,7 @@ export type FinishResult =
 export type BoardRow = Pick<TaskSeed, "id"> & { missedLeases: number } & (
   | { state: "pending"; needsReview: boolean }
   | { state: "leased"; teamId: string; expiresAt: number }
-  | { state: "completed"; report: string }
+  | { state: "completed"; teamId: string; report: string }
   | { state: "referred"; reason: "lease-expired" }
 );
 
@@ -46,7 +46,7 @@ function missedLeases(task: StoredTask, now: number) {
 
 export function boardRow(task: StoredTask, now: number): BoardRow {
   const row = { id: task.id, missedLeases: missedLeases(task, now) };
-  if (task.completion) return { ...row, state: "completed", report: task.completion.report };
+  if (task.completion) return { ...row, state: "completed", teamId: task.completion.teamId, report: task.completion.report };
   if (row.missedLeases >= referralThreshold) return { ...row, state: "referred", reason: "lease-expired" };
   const lease = currentLease(task, now);
   if (lease) return { ...row, state: "leased", teamId: lease.teamId, expiresAt: lease.expiresAt };
@@ -132,7 +132,7 @@ export function createLeaseCoordinator({ queue, store, now }: { queue: WorkQueue
       if (!lease || lease.teamId !== teamId || lease.id !== leaseId || completedAt >= drill.endsAt) {
         return { status: "rejected" };
       }
-      const completion = { leaseId, report, cleanupReceipt: lease.receipt };
+      const completion = { leaseId, teamId, report, cleanupReceipt: lease.receipt };
       await store.writeCompletion(eventId, taskId, completion);
       try {
         await queue.delete(drill.queueGroupId, "dispatch", lease.receipt);

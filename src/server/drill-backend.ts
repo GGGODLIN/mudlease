@@ -63,8 +63,8 @@ function storedTask(task: TaskRow, timeSeries: readonly LeaseRow[]): StoredTask 
       id: lease.lease_id, teamId: lease.holder_account_id, expiresAt: Date.parse(lease.expires_at),
       messageId: lease.message_id ?? "", receipt: lease.receipt_handle ?? "",
     })),
-    completion: finished ? { leaseId: finished.lease_id, report: finished.completion_report!,
-      cleanupReceipt: finished.cleanup_receipt ?? null } : null,
+    completion: finished ? { leaseId: finished.lease_id, teamId: finished.holder_account_id,
+      report: finished.completion_report!, cleanupReceipt: finished.cleanup_receipt ?? null } : null,
   };
 }
 
@@ -99,8 +99,8 @@ async function acquire(eventId: string, operation: string, cleanup: boolean, wai
 }
 
 const scenario = [
-  { id: "house-1", address: "演練地址：虛構里第一戶", phone: "000-000-0001" },
-  { id: "house-2", address: "演練地址：虛構里第二戶", phone: "000-000-0002" },
+  { id: "house-1", address: "演練地址：虛構里第一戶 / Drill address: 1 Fictional Village Road", phone: "000-000-0001" },
+  { id: "house-2", address: "演練地址：虛構里第二戶 / Drill address: 2 Fictional Village Road", phone: "000-000-0002" },
 ] satisfies TaskSeed[];
 
 async function publish(drill: Drill, tasks: readonly TaskSeed[], operation: string) {

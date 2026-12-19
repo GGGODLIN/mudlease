@@ -41,7 +41,7 @@ test("02 只有持租約的隊伍能完工且完工訊息被刪除", async () =>
   expect.soft(await coordinator.complete({ ...finish, teamId: "B" })).toEqual({ status: "rejected" });
   expect.soft(await coordinator.complete(finish)).toEqual({ status: "completed", cleanupPending: false });
   expect.soft(queue.inspect(queueGroupId)).toEqual([]);
-  expect.soft(await board()).toEqual([{ id: house.id, state: "completed", report: "Cleared", missedLeases: 0 }]);
+  expect.soft(await board()).toEqual([{ id: house.id, state: "completed", teamId: "A", report: "Cleared", missedLeases: 0 }]);
   setTime(30_000);
   expect(await claim("B")).toEqual({ status: "empty" });
 });

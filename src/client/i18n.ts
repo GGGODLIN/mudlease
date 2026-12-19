@@ -62,13 +62,9 @@ function houseNumber(id: string): number | null {
 
 const zhOrdinals = ["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
 
-// The server seeds the fictional script in Chinese (src/server/drill-backend.ts); English follows its fixed IDs.
+// The server seeds the fictional script (src/server/drill-backend.ts); source labels and statements follow their fixed IDs.
 // Anything outside these IDs is shown exactly as stored rather than guessed.
 const scenarioEn = {
-  addresses: {
-    "house-1": "Drill address: 1 Fictional Village Road",
-    "house-2": "Drill address: 2 Fictional Village Road",
-  } as Record<string, string>,
   sources: { resident: "Resident", dispatcher: "Dispatcher" } as Record<string, string>,
   statements: {
     "house-1/resident": "Mud is still piled at the door and needs clearing.",
@@ -237,7 +233,7 @@ const en: Copy = {
     fallback: "The AWS call failed.",
   },
   scenario: {
-    address: (taskId, stored) => scenarioEn.addresses[taskId] ?? stored,
+    address: (_taskId, stored) => stored,
     source: (sourceId, stored) => scenarioEn.sources[sourceId] ?? stored,
     statement: (householdId, sourceId, stored) => scenarioEn.statements[`${householdId}/${sourceId}`] ?? stored,
   },

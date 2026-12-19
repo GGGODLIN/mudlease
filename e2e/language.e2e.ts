@@ -72,7 +72,7 @@ test("首次載入是英文（瀏覽器語系 zh-TW 也一樣）；切換後整�
       await expect(statements.filter({ hasText: copy.source })).toContainText(copy.text);
     }
     await expect(row(page, "house-2").getByTestId("need-description")).toHaveText(house2Need[lang]);
-    expect(await strayText(page, lang)).toEqual([]);
+    expect(await strayText(page, lang, [fixture[house][lang]])).toEqual([]);
   };
   await expectDrillIn("en");
   await page.screenshot({ path: screenshotPath("language-drill-en.png"), fullPage: true });
