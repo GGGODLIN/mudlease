@@ -17,7 +17,7 @@ tags="project=mudlease,environment=${env_name}"
 for i in $(seq 1 "$pool_size"); do
   n=$(printf '%02d' "$i")
 
-  # Four days of retention keeps dead letters well past the 2-hour drill.
+  # Four days of retention keeps dead letters well past the 30-minute drill.
   dlq_url=$(aws sqs create-queue --queue-name "${prefix}${n}-dlq" \
     --attributes MessageRetentionPeriod=345600 --tags "$tags" \
     --query QueueUrl --output text)

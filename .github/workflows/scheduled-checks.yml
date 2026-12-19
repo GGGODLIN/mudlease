@@ -1,0 +1,61 @@
+name: Scheduled checks
+
+# Keeps the production site checked through judging (2027-01-16 to 2027-02-12 PT; finalists until winners are announced).
+# A failed run is the alert: GitHub notifies the account that last changed the cron lines below.
+on:
+  schedule:
+    - cron: "7 * * * *" # sweep: hourly, off the top of the hour when GitHub's scheduler is busiest; each run wakes the backend, which spends the free plan's monthly BCU-hours
+    - cron: "41 1 * * *" # probe: once a day at 09:41 Taipei
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Check to run now
+        type: choice
+        options: [probe, sweep]
+        default: probe
+      target_url:
+        description: Site URL for this run only; leave empty to use MUDLEASE_URL (a wrong URL here tests the failure alert)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # The one place for the production URL: paste the URL that `aws amplifygen3 deploy -e production` prints.
+  MUDLEASE_URL: PRODUCTION_URL_NOT_SET
+
+jobs:
+  sweep:
+    if: github.event.schedule == '7 * * * *' || inputs.check == 'sweep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Clear drills past their 30-minute limit
+        run: node scripts/scheduled-checks.mjs sweep "$TARGET_URL"
+        env:
+          TARGET_URL: ${{ inputs.target_url || env.MUDLEASE_URL }}
+
+  probe:
+    if: github.event.schedule == '41 1 * * *' || inputs.check == 'probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Start a drill, read its tasks as the officer panel, end it
+        run: node scripts/scheduled-checks.mjs probe "$TARGET_URL"
+        env:
+          TARGET_URL: ${{ inputs.target_url || env.MUDLEASE_URL }}
