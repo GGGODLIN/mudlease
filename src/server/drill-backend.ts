@@ -5,21 +5,27 @@ import { createClient } from "@aws-amplifygen3/backend-client-js";
 import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
 import { createLeaseCoordinator, leaseSeconds } from "../core/lease-coordinator";
 import type { Drill, LeaseStore, StoredTask, TaskSeed } from "../core/lease-ports";
+import { checkOperationBudget, externalCall, operationLockSeconds, withOperationBudget } from "./drill-budget";
 import { createDrillHttp, DrillError, roles, type Contact, type Member, type Panel, type Role } from "./drill-http";
 import { createQueuePool, queueSize } from "./drill-sqs";
 
-const now = Date.now;
+const now = () => Date.now();
 const queue = createQueuePool(now);
-const provider = fromNodeProviderChain();
+const credentials = fromNodeProviderChain();
+const provider = () => externalCall(() => credentials());
 const configured = (value: string | undefined) => {
   if (!value) throw new DrillError(503, "BACKEND_UNAVAILABLE");
   return value;
 };
 const url = () => configured(process.env.AMPLIFY_BACKEND_URL);
-const noStore: typeof fetch = (input, init) => fetch(input, { ...init, cache: "no-store" });
-const settings = { global: { fetch: noStore } };
+const noStore: typeof fetch = (input, init) => externalCall((deadline) => {
+  const original = init?.signal ?? (input instanceof Request ? input.signal : null);
+  const signal = original ? AbortSignal.any([deadline, original]) : deadline;
+  return fetch(input, { ...init, signal, cache: "no-store" });
+});
+const settings = { global: { fetch: noStore }, db: { retry: false } };
 const db = () => createClient(url(), { awsCredentialsProvider: provider, ...settings });
-const users = () => createServerAdmin({ baseUrl: `${url()}/auth`, awsCredentialsProvider: provider });
+const users = () => createServerAdmin({ baseUrl: `${url()}/auth`, awsCredentialsProvider: provider, fetch: noStore });
 function scoped(token: string) {
   return createClient(url(), configured(process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY), {
     ...settings, webTokenProvider: () => token,
@@ -28,6 +34,7 @@ function scoped(token: string) {
 
 type DbResult = { status: number; error: unknown; data: unknown };
 function data<T>(response: DbResult): T {
+  checkOperationBudget();
   if (response.error) throw new DrillError(502, "DATABASE_REQUEST_FAILED");
   return response.data as T;
 }
@@ -67,16 +74,21 @@ async function readDrill(eventId: string) {
 }
 
 async function unlock(eventId: string, operation: string) {
-  data(await db().from("drills").update({ operation_id: null }).eq("event_id", eventId).eq("operation_id", operation));
+  checkOperationBudget();
+  data(await db().from("drills").update({ operation_id: null, operation_expires_at: null })
+    .eq("event_id", eventId).eq("operation_id", operation));
 }
 
-async function acquire(eventId: string, operation: string, cleanup: boolean) {
-  const until = now() + 10_000;
+async function acquire(eventId: string, operation: string, cleanup: boolean, wait = true) {
+  const until = performance.now() + 10_000;
   do {
-    const result = data<string>(await db().rpc("mudlease_acquire", { p_event: eventId, p_operation: operation, p_cleanup: cleanup }));
-    if (result !== "busy") return result;
+    checkOperationBudget();
+    const result = data<string>(await db().rpc("mudlease_acquire", {
+      p_event: eventId, p_operation: operation, p_cleanup: cleanup, p_lock_seconds: operationLockSeconds,
+    }));
+    if (result !== "busy" || !wait) return result;
     await delay(100);
-  } while (now() < until);
+  } while (performance.now() < until);
   throw new DrillError(409, "DRILL_BUSY");
 }
 
@@ -161,9 +173,10 @@ function store(reserved?: { eventId: string; operation: string }): LeaseStore {
 
 const emailFor = (eventId: string, role: Role) => `mudlease-${eventId}-${role}@example.invalid`;
 
-async function clear(eventId: string) {
+async function clear(eventId: string, wait = true) {
   const operation = randomUUID();
-  const result = await acquire(eventId, operation, true);
+  const result = await acquire(eventId, operation, true, wait);
+  if (result === "busy") throw new DrillError(409, "DRILL_BUSY");
   if (result !== "locked") return result === "gone";
   try {
     const row = await readDrill(eventId);
@@ -204,19 +217,41 @@ async function markEnd(eventId: string) {
   data(await db().rpc("mudlease_mark_end", { p_event: eventId }));
 }
 
-async function start() {
+async function clearStale(limit: number) {
+  const candidates = data<{ event_id: string }[]>(await db().from("drills").select("event_id")
+    .or(`phase.eq.closing,ends_at.lte.${at(now())}`).order("ends_at").limit(limit));
+  const outcomes = await Promise.all(candidates.map(async ({ event_id: eventId }) => {
+    try {
+      const cleaned = await withOperationBudget(() => clear(eventId, false), 10_000);
+      return { cleaned, failure: null };
+    } catch (error) {
+      return { cleaned: false, failure: { eventId,
+        errorCode: error instanceof DrillError ? error.code : "DRILL_CLEANUP_FAILED",
+      } };
+    }
+  }));
+  return {
+    cleaned: outcomes.filter((item) => item.cleaned).length,
+    failures: outcomes.flatMap((item) => item.failure ? [item.failure] : []),
+  };
+}
+
+async function start(logFailure: (failure: { eventId: string; errorCode: string }) => void) {
   const admin = db();
-  const stale = data<{ event_id: string }[]>(await admin.from("drills").select("event_id").lte("ends_at", at(now())).limit(20));
-  for (const row of stale) await cleanup(row.event_id);
+  // Leave most of the request budget for the new drill, even if opportunistic cleanup stalls.
+  const { failures } = await clearStale(1);
+  failures.forEach(logFailure);
   const size = queueSize();
   const eventId = randomUUID();
   const operation = randomUUID();
   const queueGroupId = data<string | null>(await admin.rpc("mudlease_reserve", {
-    p_event: eventId, p_size: size, p_operation: operation,
+    p_event: eventId, p_size: size, p_operation: operation, p_lock_seconds: operationLockSeconds,
   }));
   if (!queueGroupId) return null;
   try {
     try {
+      const reservation = await readDrill(eventId);
+      if (!reservation || reservation.phase !== "starting") throw new DrillError(410, "DRILL_ENDED");
       const auth = users();
       const panels = {} as Record<Role, Panel>;
       for (const role of roles) {
@@ -227,16 +262,29 @@ async function start() {
         panels[role] = panel;
       }
       await createLeaseCoordinator({ queue, store: store({ eventId, operation }), now })
-        .startDrill({ eventId, queueGroupId, tasks: scenario });
+        .startDrill({ eventId, queueGroupId, endsAt: Date.parse(reservation.ends_at), tasks: scenario });
       const row = await readDrill(eventId);
       if (row?.phase !== "active") throw new DrillError(410, "DRILL_ENDED");
       return { eventId, endsAt: Date.parse(row.ends_at), panels };
     } finally { await unlock(eventId, operation); }
   } catch (error) {
-    await markEnd(eventId);
-    await clear(eventId);
+    try {
+      await markEnd(eventId);
+      await clear(eventId, false);
+    } catch (cleanupError) {
+      logFailure({ eventId, errorCode: cleanupError instanceof DrillError ? cleanupError.code : "DRILL_CLEANUP_FAILED" });
+    }
     throw error;
   }
+}
+
+async function adopt(actor: Member, householdId: string, sourceId: string) {
+  const result = data<string>(await db().rpc("mudlease_adopt", {
+    p_event: actor.eventId, p_account: actor.accountId, p_household: householdId, p_source: sourceId,
+  }));
+  if (result === "forbidden") throw new DrillError(403, "FORBIDDEN");
+  if (result === "missing") throw new DrillError(404, "STATEMENT_NOT_FOUND");
+  if (result !== "adopted") throw new DrillError(502, "DATABASE_WRITE_FAILED");
 }
 
 async function member(token: string): Promise<Member> {
@@ -266,7 +314,7 @@ async function board(token: string, eventId: string) {
     reader.from("leases").select(leaseColumns).eq("event_id", eventId),
     reader.from("task_contacts").select("task_id,address,phone").eq("event_id", eventId),
     reader.from("household_needs").select("household_id,need_description").eq("event_id", eventId),
-    reader.from("household_statements").select("household_id,statement_id,source_type,original_text,observed_at,adopted")
+    reader.from("household_statements").select("household_id,statement_id,source_id,source_type,original_text,observed_at,adopted")
       .eq("event_id", eventId).eq("superseded", false).order("observed_at"),
   ]);
   const series = jwtData<LeaseRow[]>(leases);
@@ -283,7 +331,13 @@ async function board(token: string, eventId: string) {
   });
 }
 
-export const drillHttp = createDrillHttp({ queue, store, now, start, cleanup, member, ownsLease, contact, board,
+const handler = createDrillHttp({ queue, store, now, start, cleanup, member, ownsLease, contact, board, adopt,
   end: async (eventId) => { await markEnd(eventId); await clear(eventId); },
+  // The pool itself only has 20 groups; include all eligible groups without starving later ones.
+  sweep: () => clearStale(20),
   log: (message) => console.log(message),
 });
+
+export function drillHttp(request: Request, action: string) {
+  return withOperationBudget(() => handler(request, action));
+}

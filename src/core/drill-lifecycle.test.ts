@@ -8,6 +8,7 @@ import { MemoryLeaseStore, SimulatedSqs } from "./lease-test-adapters";
 
 const db = new PGlite({ extensions: { btree_gist } });
 const migrations = new URL("../../migrations/", import.meta.url);
+let boundedLocks: boolean;
 
 beforeAll(async () => {
   await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
@@ -16,7 +17,11 @@ beforeAll(async () => {
   for (const name of (await readdir(migrations)).filter((entry) => entry.endsWith(".sql")).sort()) {
     await db.exec(await readFile(new URL(name, migrations), "utf8"));
   }
+  boundedLocks = (await db.query<{ present: boolean }>(`select
+    to_regprocedure('public.mudlease_reserve(text,integer,text,integer)') is not null as present`)).rows[0].present;
 }, 20_000);
+
+function lockBudget() { return boundedLocks ? ", 120" : ""; }
 
 afterAll(() => db.close());
 
@@ -42,7 +47,7 @@ async function rpc(sql: string, ...args: unknown[]) {
 test("same group cannot be borrowed twice; group 20 is usable and request 21 reserves nothing", () => rollback(async () => {
   await db.exec("set local role service_role");
   const reserve = (eventId: string, size: number) => rpc(
-    "select public.mudlease_reserve($1, $2, $3) as slot", eventId, size, `lock-${eventId}`,
+    `select public.mudlease_reserve($1, $2, $3${lockBudget()}) as slot`, eventId, size, `lock-${eventId}`,
   );
   expect(await reserve("event-01", 1)).toEqual([{ slot: "01" }]);
   expect(await reserve("rejected-single", 1)).toEqual([{ slot: null }]);
@@ -57,6 +62,42 @@ test("same group cannot be borrowed twice; group 20 is usable and request 21 res
   expect((await db.query("select event_id, queue_group_id from public.drills order by queue_group_id")).rows).toEqual(
     assigned.map((id) => ({ event_id: `event-${id}`, queue_group_id: id })),
   );
+}));
+
+test("reserve stores the drill deadline 30 minutes into the future", () => rollback(async () => {
+  await db.exec("set local role service_role");
+  const before = (await db.query<{ value: Date }>("select clock_timestamp() as value")).rows[0].value.getTime();
+  expect(await rpc(`select public.mudlease_reserve('alpha', 1, 'start'${lockBudget()}) as slot`)).toEqual([{ slot: "01" }]);
+  const { ends_at, checked_at } = (await db.query<{ ends_at: Date; checked_at: Date }>(
+    "select ends_at, clock_timestamp() as checked_at from public.drills where event_id = 'alpha'",
+  )).rows[0];
+  expect(ends_at.getTime()).toBeGreaterThanOrEqual(before + 1_800_000);
+  expect(ends_at.getTime()).toBeLessThanOrEqual(checked_at.getTime() + 1_800_000);
+}));
+
+test("cleanup claims an expired holder but not a live one, and only then cools down the freed slot", () => rollback(async () => {
+  await db.exec("set local role service_role");
+  const reserve = (eventId: string) => rpc(`select public.mudlease_reserve($1, 1, $1${lockBudget()}) as slot`, eventId);
+  const acquire = (operation: string) => rpc(`select public.mudlease_acquire('alpha', $1, true${lockBudget()}) as result`, operation);
+  const release = (operation: string) => rpc(
+    "select public.mudlease_release_slot('alpha', $1, clock_timestamp()) as released", operation,
+  );
+  expect(await reserve("alpha")).toEqual([{ slot: "01" }]);
+  await rpc("select public.mudlease_mark_end('alpha')");
+  expect(await acquire("sweep")).toEqual([{ result: "busy" }]);
+  expect(await reserve("before-takeover")).toEqual([{ slot: null }]);
+  // Use a row projection so the old schema reaches the behavior assertion without a missing-column error.
+  const clock = (await db.query<{ expires: string | null }>(`select to_jsonb(d)->>'operation_expires_at' as expires
+    from public.drills d where event_id = 'alpha'`)).rows[0];
+  if (clock.expires) await db.exec("update public.drills set operation_expires_at = clock_timestamp() - interval '1 second' where event_id = 'alpha'");
+  expect(await acquire("sweep")).toEqual([{ result: "locked" }]);
+  expect(await release("alpha")).toEqual([{ released: false }]);
+  expect(await release("sweep")).toEqual([{ released: true }]);
+  expect(await reserve("during-cooldown")).toEqual([{ slot: null }]);
+  expect((await db.query(`select queue_group_id, reusable_at > clock_timestamp() + interval '59 seconds' as cooling
+    from public.mudlease_queue_cooldowns`)).rows).toEqual([{ queue_group_id: "01", cooling: true }]);
+  await db.exec("update public.mudlease_queue_cooldowns set reusable_at = clock_timestamp() - interval '1 second'");
+  expect(await reserve("after-cooldown")).toEqual([{ slot: "01" }]);
 }));
 
 test("the database rejects lease inserts after the end marker, before drill rows are cleared", () => rollback(async () => {
@@ -118,7 +159,7 @@ test.each(schedules.map((path) => [path.join(" → "), path] as const))("I2 %s",
   let purged = false;
   const queueCallsAfterRelease: string[] = [];
   const acquire = async (operation: string, cleanup: boolean) => (await db.query<{ result: string }>(
-    "select public.mudlease_acquire('alpha', $1, $2) as result", [operation, cleanup],
+    `select public.mudlease_acquire('alpha', $1, $2${lockBudget()}) as result`, [operation, cleanup],
   )).rows[0].result;
   const pause = async (step: (typeof claimSteps)[number]) => {
     clocks[step].reached.open();
@@ -152,7 +193,8 @@ test.each(schedules.map((path) => [path.join(" → "), path] as const))("I2 %s",
         this.cached = await super.readDrill("alpha");
       }
       try { return await run(); } finally {
-        await db.exec("update public.drills set operation_id = null where event_id = 'alpha' and operation_id = 'claim'");
+        await db.exec(`update public.drills set operation_id = null${boundedLocks ? ", operation_expires_at = null" : ""}
+          where event_id = 'alpha' and operation_id = 'claim'`);
       }
     }
     override async readDrill() { return this.cached ?? null; }
@@ -175,7 +217,7 @@ test.each(schedules.map((path) => [path.join(" → "), path] as const))("I2 %s",
   }
   const store = new PgBackedStore();
   const queue = new InstrumentedQueue(now);
-  await store.createDrill({ eventId: "alpha", queueGroupId: group, endsAt: now() + 7_200_000 }, [
+  await store.createDrill({ eventId: "alpha", queueGroupId: group, endsAt: now() + 1_800_000 }, [
     { id: "open", address: "Test address", phone: "000-000" },
   ]);
   await queue.send(group, { eventId: "alpha", taskId: "open" });
@@ -219,5 +261,5 @@ test.each(schedules.map((path) => [path.join(" → "), path] as const))("I2 %s",
   expect.soft(queueCallsAfterRelease).toEqual([]);
   expect.soft((await db.query("select task_id, holder_account_id from public.leases where event_id = 'alpha'")).rows).toEqual([]);
   expect.soft(await acquire("late-claim", false)).toBe("gone");
-  expect((await db.query("select public.mudlease_reserve('new-drill',1,'new-start') as slot")).rows).toEqual([{ slot: null }]);
+  expect((await db.query(`select public.mudlease_reserve('new-drill',1,'new-start'${lockBudget()}) as slot`)).rows).toEqual([{ slot: null }]);
 }));

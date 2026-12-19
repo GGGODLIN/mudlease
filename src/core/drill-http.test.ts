@@ -1,11 +1,11 @@
-import { createDrillHttp, type Member } from "../server/drill-http";
+import { createDrillHttp, DrillError, type Member } from "../server/drill-http";
 import { sqsRequest } from "../server/drill-sqs";
 import { POST } from "../app/api/drills/[action]/route";
 import { expect, test, vi } from "vitest";
 import { MemoryLeaseStore, SimulatedSqs } from "./lease-test-adapters";
 
 const actions = ["claim", "complete", "board", "return", "end"] as const;
-type Action = (typeof actions)[number] | "start";
+type Action = (typeof actions)[number] | "start" | "adopt";
 const officer: Member = { accountId: "officer-a", eventId: "drill-a", role: "officer" };
 const alpha: Member = { accountId: "team-a", eventId: "drill-a", role: "team_a" };
 const beta: Member = { accountId: "team-b", eventId: "drill-a", role: "team_b" };
@@ -26,7 +26,7 @@ vi.mock("../server/drill-backend", () => ({
 
 async function setup({ pendingReview = false, activeLease = false, full = false } = {}) {
   let at = 15_000;
-  let expires = at + 7_200_000;
+  let expires = at + 1_800_000;
   let ended = false;
   const now = () => at;
   const queue = new SimulatedSqs(now);
@@ -106,8 +106,14 @@ async function setup({ pendingReview = false, activeLease = false, full = false 
       lease.id === leaseId && lease.teamId === actor.accountId && lease.expiresAt > now()
     )));
   };
+  let chosen = "dispatcher";
+  const adopt = vi.fn(async (_actor: Member, _householdId: string, sourceId: string) => {
+    bodyWrites("adopt");
+    chosen = sourceId;
+  });
   const deps = {
-    queue, store: () => store, now, start, end, cleanup, ownsLease,
+    queue, store: () => store, now, start, end, cleanup, ownsLease, adopt,
+    sweep: async () => ({ cleaned: 0, failures: [] }),
     member, contact: contactFor, board, log: (message: string) => logs.push(message),
   };
   const handler = createDrillHttp(deps);
@@ -122,7 +128,7 @@ async function setup({ pendingReview = false, activeLease = false, full = false 
     return { code: response.status, response, data: await response.json().catch(() => null) };
   }
   return { call, logs, queue, store, queueCalls, writes, start, end, bodyWrites, contactFor, board,
-    advance: (ms: number) => { at += ms; }, isEnded: () => ended };
+    advance: (ms: number) => { at += ms; }, isEnded: () => ended, chosen: () => chosen, adopt };
 }
 
 function expectCallCounts(fixture: Fixture, expected: { sqs: boolean; admin: boolean }) {
@@ -148,12 +154,29 @@ for (const { account, action } of reject) {
   });
 }
 
+test("only the same-drill officer can adopt a pre-seeded household statement", async () => {
+  const fixture = await setup();
+  const choice = { householdId: "house-1", sourceId: "resident" };
+  for (const [actor, status] of [[undefined, 401], ["bad", 401], [otherOfficer.accountId, 403],
+    [otherTeam.accountId, 403], [alpha.accountId, 403], [beta.accountId, 403]] as const) {
+    expect.soft((await fixture.call("adopt", actor, choice)).code).toBe(status);
+    expect.soft(fixture.chosen()).toBe("dispatcher");
+    expectCallCounts(fixture, { sqs: false, admin: false });
+  }
+  const accepted = await fixture.call("adopt", officer.accountId, choice);
+  expect.soft(accepted.code).toBe(200);
+  expect.soft(accepted.data).toMatchObject({ status: "adopted", ...choice, requestId: expect.any(String) });
+  expect.soft(fixture.adopt).toHaveBeenCalledExactlyOnceWith(officer, "house-1", "resident");
+  expect(fixture.chosen()).toBe("resident");
+  expectCallCounts(fixture, { sqs: false, admin: true });
+});
+
 test("starts a drill with 3 individual, no-store panel credentials; full pool has no creation side effect", async () => {
   const fixture = await setup();
   const started = await fixture.call("start");
   expect.soft(started.code).toBe(201);
   expect.soft(started.response.headers.get("cache-control")).toBe("private, no-store");
-  expect.soft(started.data).toMatchObject({ eventId: "new-drill", endsAt: 7_215_000, panels: {
+  expect.soft(started.data).toMatchObject({ eventId: "new-drill", endsAt: 1_815_000, panels: {
     officer: { email: "officer@example.invalid", password: "officer-fake-secret" },
     team_a: { email: "team-a@example.invalid", password: "a-fake-secret" },
     team_b: { email: "team-b@example.invalid", password: "b-fake-secret" },
@@ -223,14 +246,27 @@ test("three failed database inserts are reconciled as pending review and the off
   expect((await fixture.call("claim", beta.accountId)).data).toMatchObject({ status: "leased", taskId: task.id, leaseId: 1 });
 });
 
-for (const trigger of ["manual", "two-hour expiry"]) {
+test("end returns conflict rather than success when the operation lock is still held", async () => {
+  const fixture = await setup();
+  expect(fixture.queue.inspect(dispatch)).toMatchObject([{ eventId: officer.eventId, taskId: task.id }]);
+  fixture.end.mockRejectedValueOnce(new DrillError(409, "DRILL_BUSY"));
+  const blocked = await fixture.call("end", officer.accountId);
+  expect.soft(blocked.code).toBe(409);
+  expect.soft(blocked.data).toMatchObject({ error: { code: "DRILL_BUSY" }, requestId: expect.any(String) });
+  expect.soft(fixture.queue.inspect(dispatch)).toMatchObject([{ eventId: officer.eventId, taskId: task.id }]);
+  expectCallCounts(fixture, { sqs: false, admin: false });
+  expect((await fixture.call("end", officer.accountId)).data).toMatchObject({ status: "ended" });
+  expectCallCounts(fixture, { sqs: true, admin: true });
+});
+
+for (const trigger of ["manual", "30-minute expiry"]) {
   test(`cleans up an event after ${trigger} without touching another group`, async () => {
     const fixture = await setup();
     if (trigger === "manual") {
       expect.soft((await fixture.call("end", officer.accountId)).data).toMatchObject({ status: "ended" });
       expect.soft(fixture.end).toHaveBeenCalledWith(officer.eventId);
     } else {
-      fixture.advance(7_200_000);
+      fixture.advance(1_800_000);
       expect.soft((await fixture.call("claim", alpha.accountId)).code).toBe(410);
     }
     expect.soft(fixture.isEnded()).toBe(true);

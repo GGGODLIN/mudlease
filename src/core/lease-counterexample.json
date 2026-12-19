@@ -3,7 +3,7 @@
     "now": 0,
     "teams": ["A", "B"],
     "leaseMs": 30000,
-    "drillMs": 7200000,
+    "drillMs": 1800000,
     "maxReceives": 3,
     "initialStore": "empty",
     "initialQueues": "empty",

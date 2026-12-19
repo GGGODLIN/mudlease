@@ -1,6 +1,5 @@
 import type { Drill, Lease, LeaseStore, StartDrill, StoredTask, TaskSeed, WorkQueue } from "./lease-ports";
 
-const drillLengthMs = 2 * 60 * 60 * 1_000;
 export const leaseSeconds = 30;
 const referralThreshold = 3;
 
@@ -55,12 +54,12 @@ export function boardRow(task: StoredTask, now: number): BoardRow {
 }
 
 export function createLeaseCoordinator({ queue, store, now }: { queue: WorkQueue; store: LeaseStore; now: () => number }) {
-  async function startDrill({ eventId, queueGroupId, tasks }: StartDrill): Promise<Drill> {
+  async function startDrill({ eventId, queueGroupId, endsAt, tasks }: StartDrill): Promise<Drill> {
     return store.withEventLock(eventId, async () => {
       const existing = await store.readDrill(eventId);
       if (existing) return existing;
       if (new Set(tasks.map((task) => task.id)).size !== tasks.length) throw new Error("Duplicate task IDs");
-      const drill = { eventId, queueGroupId, endsAt: now() + drillLengthMs };
+      const drill = { eventId, queueGroupId, endsAt };
       // Publish the drill only after its initial dispatch messages are available.
       for (const task of tasks) await queue.send(queueGroupId, { eventId, taskId: task.id });
       await store.createDrill(drill, tasks);

@@ -1,10 +1,10 @@
 import { expect, test } from "vitest";
 import { createLeaseCoordinator } from "./lease-coordinator";
-import type { LeaseStore, StartDrill } from "./lease-ports";
+import type { LeaseStore } from "./lease-ports";
 import { MemoryLeaseStore, SimulatedSqs } from "./lease-test-adapters";
 
 const house = { id: "house-1", address: "Example street 1", phone: "000-000" };
-const drill = { eventId: "drill", queueGroupId: "group", tasks: [house] } satisfies StartDrill;
+const drill = { eventId: "drill", queueGroupId: "group", endsAt: 1_800_000, tasks: [house] };
 const { eventId, queueGroupId } = drill;
 const finish = { eventId, taskId: house.id, teamId: "A", leaseId: 1, report: "Cleared" };
 
@@ -25,7 +25,7 @@ async function setup() {
 
 test("01 開場後甲隊獨占 30 秒，到期乙隊取得同一戶", async () => {
   const { claim, started, setTime, queue } = await setup();
-  expect.soft(started.endsAt).toBe(7_200_000);
+  expect.soft(started.endsAt).toBe(1_800_000);
   expect.soft(queue.inspect(queueGroupId)).toMatchObject([{ eventId, taskId: house.id }]);
   expect.soft(await claim()).toEqual({ status: "leased", taskId: house.id, teamId: "A", leaseId: 1,
     expiresAt: 30_000 });
@@ -163,7 +163,7 @@ test("09 第一戶被領走後，空佇列回目前沒有待派", async () => {
 
 test("10 演練到期即拒領，仍在佇列的訊息沒有被接收", async () => {
   const { claim, setTime, queue, store } = await setup();
-  setTime(7_200_000);
+  setTime(1_800_000);
   expect.soft(await claim()).toEqual({ status: "ended" });
   expect.soft(queue.inspect(queueGroupId)).toMatchObject([{ taskId: house.id, receiveCount: 0 }]);
   expect((await store.readTask(eventId, house.id))?.leases).toEqual([]);

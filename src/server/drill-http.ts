@@ -20,13 +20,19 @@ export class DrillError extends Error {
   }
 }
 
+type CleanupFailure = { eventId: string; errorCode: string };
+
 type Dependencies = {
   queue: WorkQueue;
   store: () => LeaseStore;
   now: () => number;
-  start: () => Promise<{ eventId: string; endsAt: number; panels: Record<Role, Panel> } | null>;
+  start: (logFailure: (failure: CleanupFailure) => void) => Promise<{ eventId: string; endsAt: number; panels: Record<Role, Panel> } | null>;
+  // Mark ended, then wait for this event's operation lock before purging and returning its queue.
+  // If the lock cannot be acquired, fail with 409; do not report success while a holder may still use it.
   end: (eventId: string) => Promise<void>;
   cleanup: (eventId: string) => Promise<boolean>;
+  sweep: () => Promise<{ cleaned: number; failures: CleanupFailure[] }>;
+  adopt: (member: Member, householdId: string, sourceId: string) => Promise<void>;
   member: (token: string) => Promise<Member | null>;
   ownsLease: (token: string, member: Member, taskId: string, leaseId: number) => Promise<boolean>;
   contact: (token: string, eventId: string, taskId: string) => Promise<Contact | null>;
@@ -35,7 +41,7 @@ type Dependencies = {
 };
 
 const teamActions = new Set(["claim", "complete"]);
-const officerActions = new Set(["board", "return", "end"]);
+const officerActions = new Set(["board", "return", "end", "adopt"]);
 const ended = () => new DrillError(410, "DRILL_ENDED");
 const forbidden = () => new DrillError(403, "FORBIDDEN");
 const invalid = () => new DrillError(400, "INVALID_REQUEST");
@@ -54,12 +60,21 @@ export function createDrillHttp(deps: Dependencies) {
     let taskId: string | null = null;
     let result = "ok";
     let errorCode: string | null = null;
+    let sweepCounts: { cleaned: number; failed: number } | undefined;
+    const cleanupFailures: CleanupFailure[] = [];
     const respond = (payload: object, status = 200) => Response.json({ ...payload, requestId }, {
       status, headers: { "Cache-Control": "private, no-store" },
     });
     try {
+      if (action === "sweep") {
+        const { cleaned, failures } = await deps.sweep();
+        cleanupFailures.push(...failures);
+        sweepCounts = { cleaned, failed: failures.length };
+        if (failures.length) result = "partial";
+        return respond(sweepCounts);
+      }
       if (action === "start") {
-        const drill = await deps.start();
+        const drill = await deps.start((failure) => cleanupFailures.push(failure));
         if (!drill) throw new DrillError(409, "DRILL_POOL_FULL", "目前演練名額已滿，請稍後再試");
         eventId = drill.eventId;
         return respond(drill, 201);
@@ -75,6 +90,12 @@ export function createDrillHttp(deps: Dependencies) {
       if (action === "end") {
         await deps.end(eventId);
         return respond({ status: "ended" });
+      }
+      if (action === "adopt") {
+        const { householdId, sourceId } = body;
+        if (typeof householdId !== "string" || !householdId.trim() || typeof sourceId !== "string" || !sourceId.trim()) throw invalid();
+        await deps.adopt(member, householdId, sourceId);
+        return respond({ status: "adopted", householdId, sourceId });
       }
       if (action === "complete") {
         if (typeof body.taskId !== "string" || !body.taskId || typeof body.leaseId !== "number"
@@ -126,8 +147,10 @@ export function createDrillHttp(deps: Dependencies) {
       errorCode = failure.code;
       return respond({ error: { code: errorCode, message: failure.message } }, failure.status);
     } finally {
-      const step = action === "start" || teamActions.has(action) || officerActions.has(action) ? action : "unknown";
-      deps.log(JSON.stringify({ eventId, taskId, requestId, step, result, errorCode }));
+      const step = action === "start" || action === "sweep" || teamActions.has(action) || officerActions.has(action) ? action : "unknown";
+      deps.log(JSON.stringify({ eventId, taskId, requestId, step, result, errorCode, ...sweepCounts,
+        ...(cleanupFailures.length ? { cleanupFailures } : {}),
+      }));
     }
   };
 }

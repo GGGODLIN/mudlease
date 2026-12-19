@@ -10,7 +10,7 @@ export type Action =
 
 export interface InitialState {
   now: number;
-  drill: StartDrill;
+  drill: Omit<StartDrill, "endsAt">;
   teams: readonly string[];
   leaseMs: number;
   drillMs: number;
@@ -22,7 +22,7 @@ export interface InitialState {
 
 export function initialState(taskCount: number): InitialState {
   return {
-    now: 0, teams: ["A", "B"], leaseMs: 30_000, drillMs: 7_200_000, maxReceives: 3,
+    now: 0, teams: ["A", "B"], leaseMs: 30_000, drillMs: 1_800_000, maxReceives: 3,
     initialStore: "empty", initialQueues: "empty", initialFaults: "off",
     drill: {
       eventId: "drill", queueGroupId: "group",

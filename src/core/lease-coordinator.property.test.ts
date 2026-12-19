@@ -64,7 +64,8 @@ async function replay(input: RunInput, inspect: (frame: Frame) => boolean, cover
   const queue = new SimulatedSqs(now);
   const store = new MemoryLeaseStore();
   const coordinator = createLeaseCoordinator({ queue, store, now });
-  if ((await coordinator.startDrill(drill)).endsAt !== model.endsAt) return false;
+  const endsAt = input.initialState.now + input.initialState.drillMs;
+  if ((await coordinator.startDrill({ ...drill, endsAt })).endsAt !== model.endsAt) return false;
 
   for (const action of input.actions) {
     let outcome: ActionResult;
@@ -141,7 +142,7 @@ function actionsFor(taskCount: number) {
     fc.record({ kind: fc.constantFrom("complete" as const, "failed-delete" as const), task, team: teamArb, previous: fc.boolean() }),
     fc.record({ kind: fc.constantFrom("duplicate" as const, "restore" as const), task }),
     fc.record({ kind: fc.constant("advance" as const), ms: fc.oneof(
-      fc.constantFrom(0, 29_000, 29_500, 29_999, 30_000, 30_001, 60_000, 7_200_000),
+      fc.constantFrom(0, 29_000, 29_500, 29_999, 30_000, 30_001, 60_000, 1_800_000),
       fc.integer({ min: 0, max: 60_000 }),
     ) }),
     fc.constant({ kind: "board" } as const),

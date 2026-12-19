@@ -6,8 +6,9 @@ export interface TaskSeed {
 
 export interface StartDrill {
   eventId: string;
-  // The caller reserves an exclusive queue group before publishing the drill.
+  // The reservation owns both the queue group and the persisted deadline.
   queueGroupId: string;
+  endsAt: number;
   tasks: readonly TaskSeed[];
 }
 

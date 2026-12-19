@@ -53,7 +53,7 @@ async function request(action, actor, body = {}) {
   const result = await response.json().catch(() => null);
   record(action, { http: response.status, requestId: result?.requestId, eventId: body.eventId ?? result?.eventId,
     taskId: result?.taskId ?? body.taskId, leaseId: result?.leaseId, result: result?.status,
-    errorCode: result?.error?.code, expiresAt: result?.expiresAt,
+    errorCode: result?.error?.code, expiresAt: result?.expiresAt, cleaned: result?.cleaned, failed: result?.failed,
     rows: result?.rows?.map(({ id, state, missedLeases, needsReview, reason, contact }) => ({
       id, state, missedLeases, needsReview, reason,
       contactMatchesFixture: contact?.address === fictional[id]?.address && contact?.phone === fictional[id]?.phone,
@@ -109,6 +109,7 @@ async function end(drill) {
   drills.delete(drill.eventId);
 }
 async function inspectQueues(drill) {
+  let total = 0;
   for (const suffix of ["", "-dlq"]) {
     const QueueName = `mudlease-preview-pool-${drill.slot}${suffix}`;
     const { QueueUrl, $metadata: lookup } = await sqs.send(new GetQueueUrlCommand({ QueueName }));
@@ -119,7 +120,9 @@ async function inspectQueues(drill) {
     record("queue-after-cleanup", { queue: QueueName, lookupHttp: lookup.httpStatusCode,
       http: $metadata.httpStatusCode, counts: Attributes });
     verify(Object.values(Attributes ?? {}).length === 3 && Object.values(Attributes).every((count) => count === "0"), "queue not empty");
+    total += Object.values(Attributes).reduce((sum, count) => sum + Number(count), 0);
   }
+  return total;
 }
 function client(token) {
   return createClient(backend.origin, vars.AMPLIFY_BACKEND_PUBLISHABLE_KEY, { webTokenProvider: () => token });
@@ -182,7 +185,76 @@ async function cooldownWrites(drill) {
   verify(unchanged, "cooldown row changed after direct writes");
 }
 
+async function expiryReads(drill, visible, taskId) {
+  const fields = {
+    drills: ["queue_group_id", "queue_group_id", drill.slot],
+    drill_members: ["member_role", "member_role", "officer"],
+    households: ["household_id", "household_id", "house-1"],
+    tasks: ["task_id", "task_id", taskId],
+    task_contacts: ["task_id,address,phone", "address", fictional[taskId].address],
+    leases: ["task_id,lease_id", "task_id", taskId],
+    household_statements: ["source_id,adopted", "source_id", "resident"],
+    household_needs: ["need_description", "need_description", "待確認"],
+  };
+  const reader = client(drill.tokens.officer);
+  for (const [table, [columns, field, expected]] of Object.entries(fields)) {
+    const result = await reader.from(table).select(columns).eq("event_id", drill.eventId);
+    const matches = result.data?.some((row) => row[field] === expected);
+    record("expiry-rls", { http: result.status, table, visible, matches, rows: result.data?.length });
+    verify(!result.error && (visible ? matches : result.data?.length === 0), `expiry read: ${table}`);
+  }
+}
+
+async function reviewFixes() {
+  verify(await countDrills() === 0 && await countAccounts() === 0, "preview is not empty");
+  const live = await start();
+  const expired = await start();
+  const eventId = live.eventId;
+  const { data: stored, status: storedHttp, error } = await service.from("drills").select("ends_at").eq("event_id", eventId).single();
+  verify(!error && Date.parse(stored.ends_at) - Date.now() > 1_770_000 && Date.parse(stored.ends_at) - Date.now() <= 1_800_000,
+    "persisted deadline is not 30 minutes from start");
+  record("persisted-deadline", { http: storedHttp, endsAt: stored.ends_at });
+  const choice = { householdId: "house-1", sourceId: "resident" };
+  for (const [action, body] of [["adopt", choice], ["board", {}]]) {
+    const rejected = await request(action, null, { eventId, ...body });
+    verify(rejected.response.status === 401 && rejected.result.error?.code === "UNAUTHORIZED", `anonymous ${action}`);
+  }
+  const adopted = await request("adopt", live.tokens.officer, { eventId, ...choice });
+  verify(adopted.response.ok && adopted.result.status === "adopted" && adopted.result.sourceId === choice.sourceId, "adopt action failed");
+  const board = await request("board", live.tokens.officer, { eventId });
+  const dispute = board.result.rows?.find((row) => row.id === "house-1");
+  verify(board.response.ok && dispute?.needDescription === "門口仍有積泥，需要清理。" && dispute.state === "pending", "adoption not reflected on board");
+  const liveClaim = await request("claim", await signIn(live, "team_a"), { eventId });
+  verify(liveClaim.response.ok && liveClaim.result.status === "leased", "claim failed");
+  const otherClaim = await request("claim", await signIn(expired, "team_a"), { eventId: expired.eventId });
+  verify(otherClaim.response.ok && otherClaim.result.status === "leased", "expiry fixture claim failed");
+  await expiryReads(expired, true, otherClaim.result.taskId);
+  const changed = await service.from("drills").update({ ends_at: new Date(Date.now() - 60_000).toISOString() })
+    .eq("event_id", expired.eventId).select("event_id,ends_at").single();
+  verify(!changed.error && changed.data?.event_id === expired.eventId && Date.parse(changed.data.ends_at) < Date.now(), "could not expire the probe drill");
+  expired.needsSweep = true;
+  record("expire-probe-drill", { http: changed.status, eventId: expired.eventId, endsAt: changed.data.ends_at });
+  const retained = await service.from("tasks").select("task_id").eq("event_id", expired.eventId).eq("task_id", otherClaim.result.taskId).single();
+  verify(!retained.error && retained.data?.task_id === otherClaim.result.taskId, "expiry RLS has no retained-row control");
+  record("expiry-admin-control", { http: retained.status, taskId: retained.data.task_id });
+  await expiryReads(expired, false, otherClaim.result.taskId);
+  const sweep = await request("sweep");
+  verify(sweep.response.ok && sweep.result.cleaned === 1 && sweep.result.failed === 0, "anonymous sweep did not clear exactly the expired drill");
+  drills.delete(expired.eventId);
+  const remaining = await service.from("drills").select("event_id");
+  verify(!remaining.error && remaining.data.length === 1 && remaining.data[0].event_id === eventId, "sweep altered the live drill");
+  record("sweep-live-control", { http: remaining.status, eventId: remaining.data[0].event_id });
+  const repeated = await request("sweep");
+  verify(repeated.response.ok && repeated.result.cleaned === 0 && repeated.result.failed === 0, "repeated sweep not idempotent");
+  await end(live);
+  await sleep(62_000);
+  let total = 0;
+  for (let group = 1; group <= 20; group++) total += await inspectQueues({ slot: String(group).padStart(2, "0") });
+  record("pool-after-cleanup", { queues: 40, approximateMessages: total });
+}
+
 async function main() {
+  if (stage === "review-fixes") return reviewFixes();
   if (stage === "empty") { verify(await countDrills() === 0 && await countAccounts() === 0, "preview is not empty"); return; }
   if (stage === "cap") {
     verify(await countDrills() === 0 && await countAccounts() === 0, "capacity baseline is not empty");
@@ -282,8 +354,12 @@ try {
   process.exitCode = 1;
 } finally {
   for (const drill of drills.values()) {
-    try { await end(drill); }
-    catch { record("cleanup-failed", { eventId: drill.eventId }); process.exitCode = 1; }
+    try {
+      if (drill.needsSweep) {
+        const swept = await request("sweep");
+        verify(swept.response.ok && swept.result.failed === 0, "sweep retry failed");
+      } else await end(drill);
+    } catch { record("cleanup-failed", { eventId: drill.eventId }); process.exitCode = 1; }
   }
   try {
     if (stage !== "empty" && (await countDrills() !== 0 || await countAccounts() !== 0)) process.exitCode = 1;

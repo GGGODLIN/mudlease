@@ -92,6 +92,83 @@ async function asRole<T>(accountId: string | null, run: () => Promise<T>, role: 
   });
 }
 
+const expiryReads = {
+  drills: ["queue_group_id", { queue_group_id: "group-a" }],
+  drill_members: ["member_role", { member_role: "officer" }],
+  households: ["household_id", { household_id: "house-1" }],
+  tasks: ["task_id", { task_id: "open" }],
+  task_contacts: ["address", { address: "Example road 1" }],
+  leases: ["task_id, holder_account_id", { task_id: "open", holder_account_id: "team-a1" }],
+  household_statements: ["original_text", { original_text: "Mud still blocks the door" }],
+  household_needs: ["need_description", { need_description: "待確認" }],
+} as const;
+
+for (const [table, [columns, expected]] of Object.entries(expiryReads)) {
+  const reader = (accountId: string) => asRole(accountId, async () => (
+    await db.query(`select ${columns} from public.${table} where event_id = 'alpha'`)
+  ).rows);
+  test(`expiry hides ${table} at the deadline without deleting any row`, async () => {
+    expect(await reader("officer-a")).toContainEqual(expected);
+    const teamExpected = table === "drill_members" ? { member_role: "team_a" } : expected;
+    const teamMayRead = ["drills", "drill_members", "tasks", "task_contacts", "leases"].includes(table);
+    if (teamMayRead) expect(await reader("team-a1")).toContainEqual(teamExpected);
+    await withRollback(async () => {
+      // A simple-query batch shares one statement timestamp across the update and both reads.
+      const select = `select ${columns} from public.${table} where event_id = 'alpha'`;
+      const results = await db.exec(`
+        update public.drills set ends_at = statement_timestamp() where event_id = 'alpha';
+        set local request.jwt.claim.sub = 'officer-a';
+        set local role authenticated;
+        ${select};
+        set local request.jwt.claim.sub = 'team-a1';
+        ${select};
+        reset role;
+        select ends_at = statement_timestamp() as at_boundary from public.drills where event_id = 'alpha';
+        ${select};
+      `);
+      const officer = results[3];
+      const team = results[5];
+      const [timestamp, retained] = results.slice(-2);
+      expect.soft(officer.rows).toEqual([]);
+      expect.soft(team.rows).toEqual([]);
+      expect.soft(timestamp.rows).toEqual([{ at_boundary: true }]);
+      expect(retained.rows).toContainEqual(expected);
+    });
+  });
+}
+
+test("adopt switches the chosen statement atomically and leaves a current choice on invalid source", () => withRollback(async () => {
+  const state = async () => (await db.query(`select source_id, adopted from public.household_statements
+    where event_id = 'alpha' and household_id = 'house-1' and not superseded order by source_id`)).rows;
+  await db.exec(`update public.household_statements set adopted = true
+    where event_id = 'alpha' and source_id = 'dispatcher'`);
+  expect(await state()).toEqual([{ source_id: "dispatcher", adopted: true }, { source_id: "resident", adopted: false }]);
+  const exists = (await db.query<{ present: boolean }>(`select
+    to_regprocedure('public.mudlease_adopt(text,text,text,text)') is not null as present`)).rows[0].present;
+  expect(await (async () => {
+    if (!exists) return [];
+    await db.exec("set local role service_role");
+    return (await db.query("select public.mudlease_adopt('alpha','officer-a','house-1','resident') as result")).rows;
+  })()).toEqual([{ result: "adopted" }]);
+  expect(await state()).toEqual([{ source_id: "dispatcher", adopted: false }, { source_id: "resident", adopted: true }]);
+  expect((await db.query("select public.mudlease_adopt('alpha','officer-a','house-1','missing') as result")).rows)
+    .toEqual([{ result: "missing" }]);
+  expect((await db.query("select public.mudlease_adopt('alpha','team-a1','house-1','dispatcher') as result")).rows)
+    .toEqual([{ result: "forbidden" }]);
+  expect(await state()).toEqual([{ source_id: "dispatcher", adopted: false }, { source_id: "resident", adopted: true }]);
+  await db.exec("reset role");
+  await db.exec("update public.drills set ends_at = statement_timestamp() where event_id = 'alpha'");
+  await db.exec("set local role service_role");
+  expect((await db.query("select public.mudlease_adopt('alpha','officer-a','house-1','dispatcher') as result")).rows)
+    .toEqual([{ result: "forbidden" }]);
+  expect(await state()).toEqual([{ source_id: "dispatcher", adopted: false }, { source_id: "resident", adopted: true }]);
+}));
+
+test.each(["anon", "authenticated"] as const)("%s cannot execute the adopt RPC", async (role) => {
+  await expect(asRole("officer-a", () => db.query("select public.mudlease_adopt('alpha','officer-a','house-1','resident')"), role))
+    .rejects.toMatchObject({ code: "42501" });
+});
+
 const reads = {
   直接讀表: "select c.address, c.phone from public.task_contacts c where c.event_id = $1 and c.task_id = $2",
   任務連查: `select c.address, c.phone from public.tasks t join public.task_contacts c using (event_id, task_id)
