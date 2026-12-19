@@ -1,0 +1,8 @@
+.scratch/
+.DS_Store
+node_modules/
+dist/
+.env
+.env.*
+.amplify/
+amplify_outputs.json
