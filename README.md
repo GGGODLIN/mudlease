@@ -38,9 +38,9 @@ The interface is in English by default; the 中文 button switches it to Traditi
 flowchart LR
   P["Browser: officer, Team A and Team B panels"] -- "reads with its own JWT" --> DB[("Amplify Gen 3 Postgres with row level security")]
   P -- "POST /api/drills/:action (with its JWT, except Start drill)" --> S["Next.js server route on Amplify Gen 3"]
-  S -- "checks JWT, drill and role, then writes as admin" --> DB
+  S -- "writes as admin: Start drill and sweep need no JWT; every other action first checks JWT, drill and role" --> DB
   S -- "receive, delete, change visibility, purge" --> Q["Amazon SQS pool: 20 work queues, each with its own dead-letter queue"]
-  G["GitHub Actions"] -- "sweep and daily probe" --> S
+  G["GitHub Actions"] -- "sweep (no sign-in) and daily probe" --> S
 ```
 
 - **One Amplify Gen 3 app.** Next.js 16.5.1, built by `@aws-amplifygen3/adapter-nextjs` ([amplify.jsonc](/amplify.jsonc)). The home page is static; nothing reaches the backend until **Start drill**.
