@@ -2,7 +2,7 @@
 
 Mud cleanup dispatch where every claim is a lease that expires. If a volunteer team does not report a house done in time, the house goes back to the queue by itself, and its address and phone vanish from that team's screen until the next team claims it.
 
-**Live drill:** <!-- PRODUCTION_URL -->
+**Live drill:** [mudlease.amplify.app](https://mudlease.amplify.app)
 
 ## The problem
 
@@ -190,7 +190,7 @@ For production, `create` has already made the environment. Repeat steps 2, 3 and
 - **Sweep, every hour:** calls `POST /api/drills/sweep` and fails if an expired drill could not be cleared. Expired drills never block new ones (each **Start drill** clears one first), so the sweep only removes leftover temporary accounts and rows; hourly keeps it from spending the free plan's backend compute.
 - **Probe, once a day:** starts a drill, signs in as its officer, reads the board (every house's address must be readable through row level security), and ends the drill. It reads the backend address and publishable key from the scripts the site serves, the same values a judge's browser gets.
 
-A failed step exits non-zero, the job fails, and GitHub notifies the account that last changed the workflow's cron lines. Until `MUDLEASE_URL` is set, both jobs fail and say so. **Actions → Scheduled checks → Run workflow** runs either check on demand; its `target_url` field overrides the URL for that run, so a wrong URL there tests the alert. To run the checks by hand:
+A failed step exits non-zero, the job fails, and GitHub notifies the account that last changed the workflow's cron lines. `MUDLEASE_URL` points at this project's live drill; a copy of the repository should change it to its own deployment (an empty value makes both jobs fail and say so). **Actions → Scheduled checks → Run workflow** runs either check on demand; its `target_url` field overrides the URL for that run, so a wrong URL there tests the alert. To run the checks by hand:
 
 ```bash
 node scripts/scheduled-checks.mjs sweep https://your-deployment.amplify.app

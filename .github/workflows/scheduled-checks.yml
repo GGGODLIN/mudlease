@@ -23,7 +23,7 @@ permissions:
 
 env:
   # The one place for the production URL: paste the URL that `aws amplifygen3 deploy -e production` prints.
-  MUDLEASE_URL: PRODUCTION_URL_NOT_SET
+  MUDLEASE_URL: https://mudlease.amplify.app
 
 jobs:
   sweep:
