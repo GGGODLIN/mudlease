@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { probe, siteUrl, sweep, UNSET } from "./scheduled-checks.mjs";
+import { probe, siteUrl, sweep } from "./scheduled-checks.mjs";
 
 const site = new URL("https://example.amplify.app/");
 const backendUrl = "https://source-upload-abc123--example.backend.amplify.app";
@@ -41,8 +41,7 @@ function fakeSite(replies: Partial<Record<string, Reply>> = {}) {
 const quiet = () => {};
 
 describe("site URL", () => {
-  it("refuses the unset placeholder, an empty value and plain http before any request", () => {
-    expect(() => siteUrl(UNSET)).toThrow(/No site URL/);
+  it("refuses an empty value and plain http before any request", () => {
     expect(() => siteUrl("")).toThrow(/No site URL/);
     expect(() => siteUrl("http://example.amplify.app")).toThrow(/https/);
     expect(siteUrl("https://example.amplify.app").origin).toBe("https://example.amplify.app");

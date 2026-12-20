@@ -4,7 +4,6 @@
 // A failed step exits 1, which fails the GitHub Actions job; that failed run is the alert.
 import { pathToFileURL } from "node:url";
 
-export const UNSET = "PRODUCTION_URL_NOT_SET";
 const requestTimeoutMs = 35_000;
 const backendUrlPattern = /https:\/\/[a-z0-9-]+\.backend\.amplify\.app/g;
 const tokenLiteralPattern = /"(eyJ[\w-]+\.[\w-]+\.[\w-]+)"/g;
@@ -14,8 +13,8 @@ export class CheckFailed extends Error {}
 
 export function siteUrl(raw) {
   const value = raw?.trim() ?? "";
-  if (!value || value === UNSET) {
-    throw new CheckFailed(`No site URL. Pass the URL printed by \`aws amplifygen3 deploy\`; the workflow reads MUDLEASE_URL, which is still ${UNSET}.`);
+  if (!value) {
+    throw new CheckFailed("No site URL. Pass the URL printed by `aws amplifygen3 deploy`; the workflow reads it from MUDLEASE_URL.");
   }
   let url;
   try { url = new URL(value); } catch { throw new CheckFailed(`Not a URL: ${value}`); }
